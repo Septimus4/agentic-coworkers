@@ -176,6 +176,8 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       MODEL_DEFAULT: ${MODEL_DEFAULT:-gpt-5.5}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      SCRIPTED_DELAY_MS: ${SCRIPTED_DELAY_MS:-0}
     depends_on:
       api: {condition: service_healthy}
       sync: {condition: service_completed_successfully}

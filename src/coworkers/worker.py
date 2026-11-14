@@ -185,7 +185,7 @@ async def _outbox(pool: Pool, run_id: Any, kind: str, text: str) -> None:
 def build_model(settings: Settings) -> Model:
     """``MODEL_DEFAULT=scripted`` selects the rule-based stand-in, for CI and load runs."""
     if settings.model_default == "scripted":
-        return ScriptedModel(rule_based)
+        return ScriptedModel(rule_based, delay_seconds=settings.scripted_delay_ms / 1000)
     if not settings.openai_api_key:
         raise SystemExit("OPENAI_API_KEY is not set (or set MODEL_DEFAULT=scripted)")
     return ChatCompletionsModel(

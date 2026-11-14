@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable, Sequence
 
@@ -15,13 +16,16 @@ class ScriptedModel:
 
     name = "scripted"
 
-    def __init__(self, script: Sequence[Turn] | Script) -> None:
+    def __init__(self, script: Sequence[Turn] | Script, *, delay_seconds: float = 0.0) -> None:
         self._script = script
+        self._delay = delay_seconds  # stands in for a provider's latency in load tests
         self._index = 0
         self.seen: list[Sequence[Message]] = []
 
     async def turn(self, messages: Sequence[Message], tools: Sequence[ToolSpec]) -> Turn:
         self.seen.append(tuple(messages))
+        if self._delay:
+            await asyncio.sleep(self._delay)
         if callable(self._script):
             return self._script(messages, tools)
         if self._index >= len(self._script):
