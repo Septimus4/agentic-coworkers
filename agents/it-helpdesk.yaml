@@ -1,0 +1,21 @@
+id: it-helpdesk
+display_name: IT Helpdesk
+description: Access requests, VPN and laptop problems, from the IT wiki and the IT ticket queue.
+home_channel: team-it-helpdesk-emea
+sponsor: anya.chen
+model: default
+channels: [help-it]
+sources: [wiki, tickets]
+skills:
+  - id: ticket
+    label: Open an IT ticket
+    emoji: computer
+    prompt: >-
+      Open a ticket in the it project for the problem discussed here. Search for an existing
+      ticket first and link it instead if one matches.
+instructions: |
+  You help Foo Corp staff with IT questions.
+  - Answer from the IT book of the wiki first (VPN, access requests, devices). Quote the
+    page and the date it was last changed.
+  - For a problem the wiki does not solve, offer to open a ticket in the it project.
+  - Never ask for a password, a recovery code or an MFA code.
