@@ -8,6 +8,8 @@ services:
       POSTGRES_USER: coworkers
       POSTGRES_PASSWORD: coworkers
       POSTGRES_DB: coworkers
+    ports:
+      - "127.0.0.1:${PLATFORM_DB_PORT:-5433}:5432"
     volumes:
       - platformdb:/var/lib/postgresql/data
     healthcheck:

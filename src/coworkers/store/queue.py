@@ -1,0 +1,148 @@
+"""The run queue, on Postgres.
+
+Delivery in is at-least-once (surfaces reconnect and replay); ``event_key`` makes the run
+exactly-once. Workers claim with ``FOR UPDATE SKIP LOCKED`` and hold a lease they must
+renew; a worker that dies simply lets its lease expire and another picks the run up.
+A run waiting for a human is ``waiting_approval`` and holds no worker.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+from uuid import UUID
+
+from psycopg.rows import DictRow
+from psycopg.types.json import Jsonb
+
+from coworkers.store.db import Pool
+
+MAX_ATTEMPTS = 3
+
+
+async def enqueue(
+    pool: Pool,
+    *,
+    agent_id: str,
+    agent_version: int,
+    event_key: str,
+    principal: str,
+    venue: Mapping[str, Any],
+    input: Mapping[str, Any],
+    actor_chain: Sequence[str] = (),
+    trace_context: Mapping[str, str] | None = None,
+) -> UUID | None:
+    """Create a queued run. Returns None if this event was already accepted."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            """
+            INSERT INTO runs (agent_id, agent_version, event_key, principal, actor_chain,
+                              venue, input, trace_context)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (event_key) DO NOTHING
+            RETURNING id
+            """,
+            (
+                agent_id,
+                agent_version,
+                event_key,
+                principal,
+                list(actor_chain),
+                Jsonb(dict(venue)),
+                Jsonb(dict(input)),
+                Jsonb(dict(trace_context or {})),
+            ),
+        )
+        row = await cur.fetchone()
+        return row["id"] if row else None
+
+
+async def claim(pool: Pool, *, worker: str, lease_seconds: int) -> DictRow | None:
+    """Take the oldest run that is queued, or running with an expired lease."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            """
+            UPDATE runs SET state = 'running', locked_by = %s, attempts = attempts + 1,
+                            locked_until = now() + make_interval(secs => %s)
+            WHERE id = (
+                SELECT id FROM runs
+                WHERE state = 'queued' OR (state = 'running' AND locked_until < now())
+                ORDER BY created_at
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            RETURNING *
+            """,
+            (worker, lease_seconds),
+        )
+        run = await cur.fetchone()
+        if run and run["attempts"] > MAX_ATTEMPTS:
+            await conn.execute(
+                "UPDATE runs SET state = 'failed', error = 'too many attempts', "
+                "finished_at = now(), locked_by = NULL WHERE id = %s",
+                (run["id"],),
+            )
+            return None
+        return run
+
+
+async def heartbeat(pool: Pool, run_id: UUID, *, worker: str, lease_seconds: int) -> bool:
+    """Extend the lease. False means the run was lost to another worker: stop working on it."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "UPDATE runs SET locked_until = now() + make_interval(secs => %s) "
+            "WHERE id = %s AND locked_by = %s AND state = 'running'",
+            (lease_seconds, run_id, worker),
+        )
+        return cur.rowcount == 1
+
+
+async def finish(
+    pool: Pool, run_id: UUID, *, worker: str, usage: Mapping[str, Any], error: str | None = None
+) -> None:
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE runs SET state = %s, error = %s, usage = %s, finished_at = now(), "
+            "locked_by = NULL, locked_until = NULL WHERE id = %s AND locked_by = %s",
+            ("failed" if error else "done", error, Jsonb(dict(usage)), run_id, worker),
+        )
+
+
+async def suspend(pool: Pool, run_id: UUID, *, worker: str) -> None:
+    """Park the run until a human decides. The worker is free immediately."""
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE runs SET state = 'waiting_approval', locked_by = NULL, locked_until = NULL "
+            "WHERE id = %s AND locked_by = %s",
+            (run_id, worker),
+        )
+
+
+async def resume(pool: Pool, run_id: UUID) -> bool:
+    """Put a parked run back on the queue once its approval is decided."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "UPDATE runs SET state = 'queued', attempts = 0 "
+            "WHERE id = %s AND state = 'waiting_approval'",
+            (run_id,),
+        )
+        return cur.rowcount == 1
+
+
+async def save_steps(pool: Pool, run_id: UUID, messages: Sequence[Mapping[str, Any]]) -> None:
+    """Persist the conversation so the run can resume on any worker."""
+    async with pool.connection() as conn, conn.transaction():
+        await conn.execute("DELETE FROM run_steps WHERE run_id = %s", (run_id,))
+        async with conn.cursor() as cur:
+            await cur.executemany(
+                "INSERT INTO run_steps (run_id, seq, message) VALUES (%s, %s, %s)",
+                [(run_id, i, Jsonb(dict(m))) for i, m in enumerate(messages)],
+            )
+
+
+async def load_steps(pool: Pool, run_id: UUID) -> list[dict[str, Any]]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT message FROM run_steps WHERE run_id = %s ORDER BY seq", (run_id,)
+        )
+        return [row["message"] for row in await cur.fetchall()]
