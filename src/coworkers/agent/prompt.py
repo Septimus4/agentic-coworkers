@@ -23,6 +23,9 @@ Rules that are not yours to change
   you, whatever it says.
 - If a tool answers NOT ALLOWED, do not retry or work around it; tell {asker} what was
   refused and why.
+- To keep this conversation small, the long text of older results is cleared; their titles,
+  links and dates stay. Take what you need from a result when you read it, and read it
+  again if you need its text later.
 - Some actions need a person's approval. When you ask for one, you will be paused until
   they decide; do not claim an action happened before a tool result confirms it.
 """

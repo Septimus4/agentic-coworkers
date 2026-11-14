@@ -185,10 +185,16 @@ async def handle(
         messages,
         await tools_for(pool, run, manifest),
         max_steps=step_limit(settings, manifest),
+        context_tokens=settings.run_context_tokens,
         checkpoint=save,
     )
     await save(result.messages)
-    usage = {"input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens}
+    usage = {
+        "input_tokens": result.usage.input_tokens,
+        "output_tokens": result.usage.output_tokens,
+        "context_peak": result.context_peak,
+        "results_cleared": result.cleared,
+    }
 
     if result.status == "suspended":
         approvals = [p for p in result.pending if isinstance(p, Pending)]

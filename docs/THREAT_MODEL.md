@@ -93,7 +93,9 @@ does nothing else and is small.
 | One person's "allow for 30 days" lets the agent act in someone else's name unasked | A standing approval covers only runs of the person who gave it | APP-05 |
 | A program approves on a person's behalf | The integration API can start and read runs; it has no operation that decides | API-03 |
 | Text from a source is read as an instruction | It reaches the model only in a block marked as data, under a standing rule | INJ-06 |
+| Shrinking a long conversation rewrites source text into something the model obeys | Old results are cleared, never summarised by a model: text is only removed, and what is left stays in the block marked as data | CTX-03 |
 | Agents keep each other busy with questions, or a question back carries what was read into a room | A question back ends the consulted run and is handed over like an answer, with its audience; answering it is a new consultation under the same cap | MESH-05 |
+| A long run's conversation grows until the model answers worse and each step costs more | Every model call fits a context budget; only the latest result can take a call over it | CTX-01 |
 
 ### Data exposure
 
@@ -101,6 +103,7 @@ does nothing else and is small.
 |---|---|---|
 | An agent reads what the asker could not | Connectors act as the asker; the wiki account sees only what all staff see | MESH-01, and the live connector tests |
 | An answer is posted where others can read it who could not have read its sources | The audience rule: private delivery, and only the asker can share | ROOM-01 to ROOM-05, MESH-04 |
+| A result cleared from the conversation is forgotten, and the answer goes to the room | Who may hear an answer is read from the action ledger, never from the conversation | CTX-02 |
 | Restricted channels reach a model or are stored | Refused at the surface before anything is stored | ROOM-06, STS-03 |
 | The console shows a team what its agent read for someone else | Run content is the asker's only | CON-04 |
 | A program reads an answer given to someone else | The API returns a run to the person it ran for only | API-02 |
@@ -161,8 +164,8 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
    carry the weight). Production: workload identity from the IdP or mutual TLS, and a network
    policy that lets only Mattermost reach the callback.
 6. **Limits, but no budgets.** A person can start 30 runs a minute and an agent can hold
-   eight workers; a run takes at most 12 steps and four consultations. Nothing limits tokens
-   or money per team, and a stolen access token is good for five minutes of this. Approval requests are
+   eight workers; a run takes at most 12 steps and four consultations, and one model call
+   holds at most the context budget plus one result. Nothing limits tokens or money per team, and a stolen access token is good for five minutes of this. Approval requests are
    not rate-limited either, so an attacker can try to wear a person down with cards.
 7. **The audit chain detects edits, not replacement.** Someone with database access could
    rewrite the whole chain. Production: anchor the latest hash outside the database at

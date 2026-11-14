@@ -33,7 +33,8 @@ RESTRICTED_REPLY = (
     "Ask me in a direct message or an open channel instead."
 )
 SLOW_DOWN = "That is a lot of questions in one minute. Give me a moment, then ask again."
-THREAD_CONTEXT = 12
+THREAD_CONTEXT = 12  # earlier messages of a thread given to the agent
+THREAD_CHARS = 1_000  # of each: the thread is context for a short question, not a source
 MAX_OFFERED = 3
 
 
@@ -309,7 +310,7 @@ class Bot:
         earlier = [data["posts"][i] for i in data["order"] if i != post["id"]]
         earlier.sort(key=lambda p: p["create_at"])
         return [
-            {"by": await self.username(p["user_id"]), "text": p["message"]}
+            {"by": await self.username(p["user_id"]), "text": p["message"][:THREAD_CHARS]}
             for p in earlier[-THREAD_CONTEXT:]
         ]
 

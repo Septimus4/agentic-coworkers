@@ -49,7 +49,7 @@ src/coworkers/
   sts/           delegation tokens, token service, HTTP client for workers
   store/         schema.sql, run queue, audit log
   model/         Model interface, chat-completions adapter, scripted model
-  agent/         loop, action gateway, system prompt
+  agent/         loop, action gateway, system prompt, context budget
   connectors/    MCP servers: tickets (Redmine), code (Gitea), wiki (BookStack)
   surface/       Mattermost surface: intake, venue floor, outbox delivery
   api/           control plane: token endpoint, button callback, serves the console (app.py);
@@ -210,6 +210,11 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   `venue.surface = "agent"`, never posts to chat and cannot write. `agents.find` is the same
   kind of action: the token service decides it and answers it from the registry. A consulted
   agent's reply that starts with `QUESTION:` is handed over as a question, not an answer.
+- **Context is a budget.** Before every model call the loop clears old results to fit
+  `RUN_CONTEXT_TOKENS` (`agent/context.py`). Do not add a model-written summary of results
+  (untrusted text would re-enter in the model's voice), and never decide who may hear an
+  answer from the conversation: that is read from the `actions` ledger. Anything new that
+  enters a model call (a tool description, a prompt section, history) needs a bound.
 - **Secrets are one file per process** under `deploy/.secrets/`. When a process needs a new
   secret, add it to that process's file in `bootstrap.py` and its `env_file` in the compose
   overlay. Never give the worker `surface.env`, `actions.env` or a connector's file.

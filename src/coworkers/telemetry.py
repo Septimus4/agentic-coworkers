@@ -46,6 +46,10 @@ tokens = meter.create_histogram(
 decisions = meter.create_counter(
     "coworkers.decisions", description="Policy decisions, by action and effect"
 )
+results_cleared = meter.create_counter(
+    "coworkers.context.results_cleared",
+    description="Results cleared from a conversation to keep a model call within its budget",
+)
 
 
 def setup(service: str) -> None:

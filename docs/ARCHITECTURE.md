@@ -267,6 +267,62 @@ same cap of four, so two agents cannot keep each other busy. The consulted agent
 on the second consultation and reads its sources a second time: more tokens, no state to
 clean up. See [decision 0016](decisions/0016-a-searched-directory-and-a-question-back.md).
 
+## Context: what a model call may hold
+
+A model answers worse, slower and at a higher price as its conversation grows, long before
+the window is full. So the platform treats context as a budget, not as free space: every
+model call may hold `RUN_CONTEXT_TOKENS` (16,000 by default), a small fraction of any window,
+and each thing that enters a call has a bound of its own.
+
+| What enters a model call | How it is kept small |
+|---|---|
+| Platform rules and the team's instructions | Fixed text; one agent, one job |
+| The thread the question was asked in | Its last 12 messages, at most 1,000 characters each |
+| Tool definitions | Only the sources the agent holds a grant for, minus what its team turned off |
+| The directory of other agents | The eight that fit the question; the rest by `agents.find` |
+| A search result | Up to ten items with a 300-character excerpt each: the agent reads what it picks |
+| A page, a file, a ticket | Capped by the connector (8,000 and 6,000 characters), then at 12,000 by the gateway |
+| What a consulted agent read | Stays in that agent's run: the asker's conversation holds its answer only |
+| Earlier results of the same run | Cleared, oldest first, when the call would exceed the budget |
+| Earlier runs | Nothing is carried over: the thread is the memory, and people can read it |
+
+```mermaid
+flowchart LR
+  H["Conversation so far"] --> F{"Over the budget?"}
+  F -- no --> M["Model call"]
+  F -- yes --> C["Clear the oldest results:<br/>long text goes; ids, titles,<br/>links and dates stay"]
+  C --> M
+  M --> T["Tool call through the gateway"]
+  T --> R["New result, in full"] --> H
+  T -.-> L[("Action ledger:<br/>every result in full,<br/>with its audience")]
+```
+
+- **Clearing, not summarising.** A cleared result keeps every field of 160 characters or
+  less, so the agent can still cite it (title, link, date) and read it again. No model writes
+  a summary: clearing costs no call and cannot put text from a source into the conversation
+  in the model's own voice. What is left stays inside the block marked as untrusted data.
+- **The latest result is never cleared**, so a call can go over the budget by one result at
+  most (12,000 characters). Nor is the answer of a consulted agent: it is already the short
+  form of what that agent read, and asking again would cost a consultation.
+- **In batches.** Clearing goes down to three quarters of the budget, so the start of the
+  conversation stays identical for several calls and the provider's prompt cache keeps
+  working.
+- **The estimate corrects itself.** Size is estimated from characters, then scaled by the
+  token count the provider reported for the previous call.
+- **The record is untouched.** Results are kept in full in the action ledger, and who may
+  hear an answer is read from the ledger, never from the conversation: a run whose results
+  were cleared is still restricted.
+- **Visible.** A run's page shows its largest model call and how many results were cleared;
+  each `chat` span carries the estimate next to the provider's count; the metric
+  `coworkers.context.results_cleared` counts clearings.
+
+Measured: the recorded runs took a median of 2,300 input tokens over a whole run and 13,600
+at most, so the default budget rarely acts. With the budget forced down to 3,000, a question
+that needed twelve reads had three results cleared, its largest call was 3,700 tokens, and
+the answer still cited every source with its date. Limits: the budget is per model call, not
+per run or per team; excerpts are the start of a page, not the passage that fits the
+question. See [decision 0017](decisions/0017-a-context-budget-kept-by-clearing.md).
+
 ## The integration API: other programs asking, as a person
 
 A script, a CLI or an IDE assistant can ask an agent through `/api/v1`
@@ -556,8 +612,9 @@ carry message text, tool arguments, tool results or a person's name; a test asse
 did what is the audit log's job.
 
 Metrics: `coworkers.runs` (by agent and outcome), `coworkers.run.duration`,
-`coworkers.queue.wait`, `coworkers.decisions` (by action and effect), and
-`gen_ai.client.token.usage` (by model and token type). Everything is exported over OTLP to the
+`coworkers.queue.wait`, `coworkers.decisions` (by action and effect),
+`coworkers.context.results_cleared`, and `gen_ai.client.token.usage` (by model and token
+type). Everything is exported over OTLP to the
 `otel` container (Grafana, Tempo, Prometheus) when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and is
 a no-op otherwise. Grafana is at http://localhost:3001 (Explore → Tempo).
 
@@ -711,6 +768,7 @@ the tools of sources they hold a live grant for.
 | Run reliability: one reply per run, conversation saved before each action, graceful worker stop, delivery retried when chat is down | Built, tested (`tests/test_worker.py`, `tests/test_loop.py`, `tests/test_queue.py`, `tests/test_audience.py`) |
 | Mesh: `agents.ask`, front door `@foo`, four seeded agents | Built, tested; verified live with the real model. Token budget per chain not built |
 | Mesh: directory search (`agents.find`) and a question back | Built, tested with 34 agents. A question back verified live through Mattermost with the real model, including the person answering in the thread. The search verified with the real model against the test database, not on the demo stack, which has five agents |
+| Context budget per model call, old results cleared | Built, tested (property tests); verified live with the real model and the budget forced to 3,000 tokens |
 | Workers handle several runs at once (`WORKER_CONCURRENCY`, default 4) | Built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |
 | Team settings per agent: model, step limit, per-action choices as Cedar policies | Built, tested (policy, token service, console, worker) |

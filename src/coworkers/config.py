@@ -99,6 +99,9 @@ class Settings(BaseSettings):
     # Run limits
     run_lease_seconds: int = 60
     run_max_steps: int = 12
+    # What one model call may hold, in tokens. Far below any model's window on purpose:
+    # answers get worse and dearer as the conversation grows. See ``agent/context.py``.
+    run_context_tokens: int = 16_000
     worker_concurrency: int = 4  # runs one worker process works on at a time
     # Sharing capacity between hundreds of teams: no agent holds more than this many workers
     # at once, and no person starts more than this many runs a minute.
