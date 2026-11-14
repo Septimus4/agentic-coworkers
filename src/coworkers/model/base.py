@@ -58,3 +58,26 @@ class Turn:
 
 class Model(Protocol):
     async def turn(self, messages: Sequence[Message], tools: Sequence[ToolSpec]) -> Turn: ...
+
+
+def to_wire(message: Message) -> dict[str, Any]:
+    """Plain JSON form, used to persist a conversation so a run can resume anywhere."""
+    return {
+        "role": message.role,
+        "content": message.content,
+        "tool_calls": [
+            {"id": c.id, "name": c.name, "arguments": dict(c.arguments)} for c in message.tool_calls
+        ],
+        "tool_call_id": message.tool_call_id,
+    }
+
+
+def from_wire(data: Mapping[str, Any]) -> Message:
+    return Message(
+        role=data["role"],
+        content=data.get("content", ""),
+        tool_calls=tuple(
+            ToolCall(c["id"], c["name"], c["arguments"]) for c in data.get("tool_calls", [])
+        ),
+        tool_call_id=data.get("tool_call_id"),
+    )
