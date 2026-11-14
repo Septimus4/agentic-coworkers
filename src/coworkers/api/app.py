@@ -12,7 +12,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from coworkers import approvals
+from coworkers import approvals, telemetry
 from coworkers.config import get_settings
 from coworkers.policy import PolicyEngine
 from coworkers.store.db import apply_schema, open_pool
@@ -34,7 +34,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await pool.close()
 
 
-app = FastAPI(title="Coworkers control plane", lifespan=lifespan)
+telemetry.setup("api")
+app = FastAPI(
+    title="Coworkers control plane",
+    lifespan=lifespan,
+    # FastAPI's own tracing, limited to requests that belong to a run and kept free of content.
+    telemetry={"exclude": telemetry.untraced, "logs": False, "operation_spans": False},
+)
 
 
 def service_caller(authorization: str = Header(default="")) -> None:

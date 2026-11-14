@@ -14,7 +14,8 @@ from typing import Literal
 from uuid import UUID
 
 from coworkers.agent.gateway import ActionGateway, Pending, Refused, Result
-from coworkers.model import Message, Model, ToolCall, ToolSpec, Usage
+from coworkers.model import Message, Model, ToolCall, ToolSpec, Turn, Usage
+from coworkers.telemetry import tokens, tracer
 
 
 @dataclass
@@ -49,6 +50,24 @@ def _tool_message(call: ToolCall, outcome: Result | Refused) -> Message:
     return Message(role="tool", content=body, tool_call_id=call.id)
 
 
+async def _chat(model: Model, history: Sequence[Message], tools: Sequence[ToolSpec]) -> Turn:
+    """One model call, traced by the GenAI conventions: counts, never content."""
+    with tracer.start_as_current_span(f"chat {model.name}") as span:
+        turn = await model.turn(history, tools)
+        span.set_attributes(
+            {
+                "gen_ai.operation.name": "chat",
+                "gen_ai.request.model": model.name,
+                "gen_ai.usage.input_tokens": turn.usage.input_tokens,
+                "gen_ai.usage.output_tokens": turn.usage.output_tokens,
+                "coworkers.tool_calls": len(turn.tool_calls),
+            }
+        )
+    for kind, count in (("input", turn.usage.input_tokens), ("output", turn.usage.output_tokens)):
+        tokens.record(count, {"gen_ai.token.type": kind, "gen_ai.request.model": model.name})
+    return turn
+
+
 async def run_loop(
     model: Model,
     gateway: ActionGateway,
@@ -64,7 +83,7 @@ async def run_loop(
 
     for _ in range(max_steps):
         if not calls:
-            turn = await model.turn(history, tools)
+            turn = await _chat(model, history, tools)
             tokens_in += turn.usage.input_tokens
             tokens_out += turn.usage.output_tokens
             history.append(turn.as_message())

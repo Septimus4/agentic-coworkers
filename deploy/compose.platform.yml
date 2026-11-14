@@ -14,11 +14,13 @@ x-platform: &platform
 x-common-env: &common-env
   DATABASE_URL: postgresql://coworkers:coworkers@platform-db:5432/coworkers
   STS_ISSUER: http://api:8000/sts
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel:4318
 
 x-connector-env: &connector-env
   STS_ISSUER: http://api:8000/sts
   STS_JWKS_URL: http://api:8000/sts/jwks.json
   PORT: "9000"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel:4318
 
 services:
   platform-db:
@@ -54,9 +56,10 @@ services:
     volumes:
       - ./deploy/keycloak:/opt/keycloak/data/import:ro
 
-  # Traces, metrics, logs and Grafana in one container.
+  # Traces, metrics and Grafana in one container (OTLP in on 4318). Optional: the platform
+  # runs without it, and exports are dropped while it is down.
   otel:
-    image: grafana/otel-lgtm:latest
+    image: grafana/otel-lgtm:0.41.0
     restart: unless-stopped
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"

@@ -12,11 +12,14 @@ import contextlib
 import logging
 import os
 import socket
+import time
+from datetime import UTC, datetime
 from typing import Any
 
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
+from coworkers import telemetry
 from coworkers.agent.gateway import ActionGateway, Pending
 from coworkers.agent.loop import run_loop
 from coworkers.agent.prompt import system_prompt
@@ -64,7 +67,8 @@ def first_messages(manifest: dict[str, Any], run: DictRow) -> list[Message]:
 
 async def handle(
     pool: Pool, settings: Settings, model: Model, gateway: ActionGateway, run: DictRow
-) -> None:
+) -> str:
+    """Run the loop for one claimed run. Returns how it ended: done, suspended or exhausted."""
     run_id = run["id"]
     async with pool.connection() as conn:
         cur = await conn.execute(
@@ -91,9 +95,10 @@ async def handle(
         for pending in result.pending:
             await _request_approval(pool, run_id, pending)
         await queue.suspend(pool, run_id, worker=WORKER)
-        return
+        return result.status
     await _outbox(pool, run_id, "reply", result.answer if result.status == "done" else EXHAUSTED)
     await queue.finish(pool, run_id, worker=WORKER, usage=usage)
+    return result.status
 
 
 async def _request_approval(pool: Pool, run_id: Any, pending: Pending) -> None:
@@ -146,6 +151,7 @@ async def _keep_lease(pool: Pool, run_id: Any, lease: int) -> None:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    telemetry.setup("worker")
     settings = get_settings()
     model = build_model(settings)
     pool = await open_pool(settings.database_url)
@@ -160,15 +166,43 @@ async def main() -> None:
         log.info("run %s for %s by %s", run["id"], run["agent_id"], run["principal"])
         lease = asyncio.create_task(_keep_lease(pool, run["id"], settings.run_lease_seconds))
         try:
-            await handle(pool, settings, model, gateway, run)
-        except Exception as exc:
-            log.exception("run %s failed", run["id"])
-            await _outbox(pool, run["id"], "reply", FAILED)
-            await queue.finish(pool, run["id"], worker=WORKER, usage={}, error=repr(exc)[:500])
+            await _traced(pool, settings, model, gateway, run)
         finally:
             lease.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await lease
+
+
+async def _traced(
+    pool: Pool, settings: Settings, model: Model, gateway: ActionGateway, run: DictRow
+) -> None:
+    """One span per attempt, inside the trace that the surface started for this request."""
+    agent, started = run["agent_id"], time.monotonic()
+    if run["attempts"] == 1 and not run["usage"]:
+        waited = (datetime.now(UTC) - run["created_at"]).total_seconds()
+        telemetry.queue_wait.record(waited, {"agent": agent})
+    with telemetry.tracer.start_as_current_span(
+        f"invoke_agent {agent}",
+        context=telemetry.context_from(run["trace_context"]),
+        attributes={
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.agent.name": agent,
+            "coworkers.run.id": str(run["id"]),
+            "coworkers.agent.version": run["agent_version"],
+            "coworkers.attempt": run["attempts"],
+        },
+    ) as span:
+        try:
+            outcome = await handle(pool, settings, model, gateway, run)
+        except Exception as exc:
+            log.exception("run %s failed", run["id"])
+            outcome = "failed"
+            span.set_status(telemetry.trace.StatusCode.ERROR, type(exc).__name__)
+            await _outbox(pool, run["id"], "reply", FAILED)
+            await queue.finish(pool, run["id"], worker=WORKER, usage={}, error=repr(exc)[:500])
+        span.set_attribute("coworkers.outcome", outcome)
+    telemetry.runs.add(1, {"agent": agent, "outcome": outcome})
+    telemetry.run_duration.record(time.monotonic() - started, {"agent": agent, "outcome": outcome})
 
 
 if __name__ == "__main__":

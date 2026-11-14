@@ -21,6 +21,7 @@ from coworkers.model import ToolCall
 from coworkers.store import audit
 from coworkers.store.db import Pool
 from coworkers.sts import Denied, Granted, NeedsApproval, TokenClient, args_hash
+from coworkers.telemetry import tracer
 
 MAX_RESULT_CHARS = 12_000
 
@@ -70,6 +71,20 @@ class ActionGateway:
         self._call = caller
 
     async def execute(self, run_id: UUID, call: ToolCall) -> Outcome:
+        with tracer.start_as_current_span(f"execute_tool {call.name}") as span:
+            outcome = await self._execute(run_id, call)
+            span.set_attributes(
+                {
+                    "gen_ai.operation.name": "execute_tool",
+                    "gen_ai.tool.name": call.name,
+                    "gen_ai.tool.call.id": call.id,
+                    "coworkers.outcome": type(outcome).__name__.lower(),
+                    "coworkers.is_error": isinstance(outcome, Result) and outcome.is_error,
+                }
+            )
+            return outcome
+
+    async def _execute(self, run_id: UUID, call: ToolCall) -> Outcome:
         if "_invalid_json" in call.arguments:
             return Result("The arguments were not valid JSON. Send them again.", is_error=True)
 

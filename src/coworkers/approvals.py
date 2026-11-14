@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+from coworkers import telemetry
 from coworkers.store import audit
 from coworkers.store.db import Pool
 
@@ -39,7 +40,8 @@ async def decide(pool: Pool, approval_id: UUID, choice: Choice, user: str) -> Ou
     """Record ``user``'s decision and put the parked run back on the queue."""
     async with pool.connection() as conn, conn.transaction():
         cur = await conn.execute(
-            "SELECT a.*, r.agent_id, r.principal FROM approvals a JOIN runs r ON r.id = a.run_id "
+            "SELECT a.*, r.agent_id, r.principal, r.trace_context FROM approvals a "
+            "JOIN runs r ON r.id = a.run_id "
             "WHERE a.id = %s FOR UPDATE OF a",
             (approval_id,),
         )
@@ -89,6 +91,18 @@ async def decide(pool: Pool, approval_id: UUID, choice: Choice, user: str) -> Ou
             "WHERE id = %s AND state = 'waiting_approval'",
             (approval["run_id"],),
         )
+
+    # The wait for a human is visible in the trace as the gap before this span.
+    with telemetry.tracer.start_as_current_span(
+        "approval.decided",
+        context=telemetry.context_from(approval["trace_context"]),
+        attributes={
+            "coworkers.action": approval["action"],
+            "coworkers.approval.decision": decision,
+            "coworkers.approval.standing": choice == "approve_30d",
+        },
+    ):
+        pass
 
     action = f"`{approval['action']}`"
     if choice == "decline":

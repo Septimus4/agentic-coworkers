@@ -29,7 +29,7 @@ class ChatCompletionsModel:
         timeout: float = 120.0,
         client: AsyncOpenAI | None = None,
     ) -> None:
-        self._model = model
+        self._model = self.name = model
         # The SDK retries 408/409/429/5xx and connection errors with backoff.
         self._client = client or AsyncOpenAI(
             base_url=base_url, api_key=api_key, max_retries=max_retries, timeout=timeout

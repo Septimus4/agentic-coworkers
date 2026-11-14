@@ -13,6 +13,8 @@ Script = Callable[[Sequence[Message], Sequence[ToolSpec]], Turn]
 class ScriptedModel:
     """Replays a fixed list of turns, or computes each turn from the conversation."""
 
+    name = "scripted"
+
     def __init__(self, script: Sequence[Turn] | Script) -> None:
         self._script = script
         self._index = 0

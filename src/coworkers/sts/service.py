@@ -12,10 +12,12 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
+from opentelemetry import trace
 from psycopg import AsyncConnection
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
+from coworkers import telemetry
 from coworkers.policy import Effect, PolicyEngine, Request
 from coworkers.store import audit
 from coworkers.store.db import Pool
@@ -94,6 +96,15 @@ class TokenService:
                 standing=standing,
             )
             decision_id = uuid4()
+            trace.get_current_span().set_attributes(
+                {
+                    "coworkers.action": action,
+                    "coworkers.decision.id": str(decision_id),
+                    "coworkers.decision.effect": decision.effect.value,
+                    "coworkers.decision.policies": list(decision.policies),
+                }
+            )
+            telemetry.decisions.add(1, {"action": action, "effect": decision.effect.value})
             await audit.append(
                 conn,
                 "decision",

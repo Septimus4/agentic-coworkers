@@ -46,6 +46,7 @@ src/coworkers/
   surface/       Mattermost surface: intake, venue floor, outbox delivery
   api/           control plane API (token endpoint, approval callback; console will live here)
   approvals.py   human decisions: signed buttons, approver check, standing grants
+  telemetry.py   tracing and metrics (OpenTelemetry); no content in spans
   worker.py      claims runs, runs the loop
   sync.py        loads manifests into the registry, provisions bots
   bootstrap.py   one-off setup against the Foo stack
@@ -70,6 +71,7 @@ uv run python -m coworkers.bootstrap      # once per fresh stack; writes deploy/
 scripts/compose.sh up -d --wait api tickets code wiki-connector surface worker
 scripts/compose.sh logs -f worker         # scripts/compose.sh = compose with the platform overlay
 scripts/compose.sh build api              # rebuild the image after code changes
+scripts/compose.sh up -d otel             # optional: traces and metrics, Grafana on :3001
 uv run python scripts/smoke.py            # end-to-end check through Mattermost
 
 # Or on the host, for quick iteration
@@ -126,6 +128,9 @@ All four checks (format, lint, types, tests) must pass before a commit. CI runs 
 - **Leadership data does not exist in the seed.** The only channel admin is the system admin.
   Do not derive owners from channel admins.
 - **Ports 8080 and 8081 are taken on the main dev machine.** Keycloak is published on 8180.
+- **FastAPI and the MCP SDK already emit spans** and carry trace context (FastAPI from the
+  `traceparent` header, MCP in `_meta`). Do not add middleware that does the same. Spans and
+  metric labels must never hold message text, tool arguments, results or user names.
 - **Containers need outbound internet for the model.** If the worker logs connection errors,
   check `sysctl net.ipv4.ip_forward` (Docker needs `1`) and tell the user; do not change host
   network settings yourself. `MODEL_DEFAULT=scripted` runs without a provider meanwhile.

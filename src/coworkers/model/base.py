@@ -57,6 +57,8 @@ class Turn:
 
 
 class Model(Protocol):
+    name: str  # reported in traces and usage, e.g. "gpt-5.5" or "scripted"
+
     async def turn(self, messages: Sequence[Message], tools: Sequence[ToolSpec]) -> Turn: ...
 
 

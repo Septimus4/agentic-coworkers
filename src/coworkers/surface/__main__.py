@@ -15,7 +15,7 @@ from typing import Any
 import websockets
 from cryptography.fernet import Fernet
 
-from coworkers import approvals
+from coworkers import approvals, telemetry
 from coworkers.config import get_settings
 from coworkers.store import audit, queue
 from coworkers.store.db import Pool, apply_schema, open_pool
@@ -70,6 +70,21 @@ class Bot:
         mentioned = self.user_id in json.loads(data.get("mentions") or "[]")
         if not (direct or mentioned):
             return
+        with telemetry.tracer.start_as_current_span(
+            "mattermost.message",
+            kind=telemetry.trace.SpanKind.CONSUMER,
+            attributes={
+                "gen_ai.agent.name": self.agent_id,
+                "coworkers.surface": "mattermost",
+                "coworkers.venue.restricted": data.get("channel_type") in ("P", "G"),
+            },
+        ) as span:
+            run_id = await self.accept(post, data)
+            if run_id:
+                span.set_attribute("coworkers.run.id", str(run_id))
+
+    async def accept(self, post: dict[str, Any], data: dict[str, Any]) -> Any:
+        """Refuse a restricted venue, or queue a run. Returns the run id if one was created."""
         root_id = post.get("root_id") or post["id"]
 
         # Venue floor, before anything is stored or any model is involved.
@@ -85,7 +100,7 @@ class Bot:
                         "policy": "platform.floor.restricted-venue",
                     },
                 )
-            return
+            return None
 
         venue = {
             "surface": "mattermost",
@@ -104,9 +119,11 @@ class Bot:
             principal=await self.username(post["user_id"]),
             venue=venue,
             input={"text": post["message"], "thread": await self.thread(post, root_id)},
+            trace_context=telemetry.carrier(),
         )
         if run_id:
             await self.mm.react(self.user_id, post["id"], "eyes")
+        return run_id
 
     async def username(self, user_id: str) -> str:
         if user_id not in self._users:
@@ -178,8 +195,8 @@ async def deliver(pool: Pool, bots: dict[str, Bot]) -> None:
     while True:
         async with pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
-                "SELECT o.id, o.kind, o.payload, r.agent_id, r.venue FROM outbox o "
-                "JOIN runs r ON r.id = o.run_id WHERE o.delivered_at IS NULL "
+                "SELECT o.id, o.kind, o.payload, r.agent_id, r.venue, r.trace_context "
+                "FROM outbox o JOIN runs r ON r.id = o.run_id WHERE o.delivered_at IS NULL "
                 "ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 10"
             )
             rows = await cur.fetchall()
@@ -189,12 +206,17 @@ async def deliver(pool: Pool, bots: dict[str, Bot]) -> None:
                     continue
                 venue = row["venue"]
                 try:
-                    if row["kind"] == "approval":
-                        await bot.mm.post("/posts", approval_card(venue, row["payload"]))
-                    else:
-                        await bot.mm.reply(
-                            venue["channel_id"], venue["root_id"], row["payload"]["text"]
-                        )
+                    with telemetry.tracer.start_as_current_span(
+                        f"mattermost.deliver {row['kind']}",
+                        context=telemetry.context_from(row["trace_context"]),
+                        kind=telemetry.trace.SpanKind.PRODUCER,
+                    ):
+                        if row["kind"] == "approval":
+                            await bot.mm.post("/posts", approval_card(venue, row["payload"]))
+                        else:
+                            await bot.mm.reply(
+                                venue["channel_id"], venue["root_id"], row["payload"]["text"]
+                            )
                 except Exception:
                     # One undeliverable message must not stop delivery of the others.
                     log.exception("outbox %s could not be delivered; dropping it", row["id"])
@@ -207,6 +229,7 @@ async def deliver(pool: Pool, bots: dict[str, Bot]) -> None:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    telemetry.setup("surface")
     settings = get_settings()
     pool = await open_pool(settings.database_url)
     await apply_schema(pool)

@@ -9,6 +9,7 @@ from uuid import UUID
 import httpx
 
 from coworkers.sts.service import Denied, Grant, Granted, NeedsApproval
+from coworkers.telemetry import carrier
 
 
 class HttpTokenClient:
@@ -22,6 +23,7 @@ class HttpTokenClient:
     ) -> Grant:
         response = await self._http.post(
             "/sts/token",
+            headers=carrier(),
             json={
                 "run_id": str(run_id),
                 "call_id": call_id,

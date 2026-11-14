@@ -11,6 +11,7 @@ import sys
 
 import uvicorn
 
+from coworkers import telemetry
 from coworkers.connectors import code, tickets, wiki
 from coworkers.connectors.base import Connector, jwks_verifier
 
@@ -44,5 +45,6 @@ def build(source: str) -> Connector:
 
 
 if __name__ == "__main__":
+    telemetry.setup(f"connector-{sys.argv[1]}")
     port = int(os.environ.get("PORT", "9000"))
     uvicorn.run(build(sys.argv[1]).app(), host="0.0.0.0", port=port)  # noqa: S104

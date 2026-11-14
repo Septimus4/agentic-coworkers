@@ -18,6 +18,7 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from opentelemetry import trace
 
 from coworkers.sts import Claims, TokenError, TokenVerifier
 
@@ -87,9 +88,12 @@ class Connector:
         token = get_access_token()
         if token is None:
             raise TokenError("no token")
-        return self._verifier().authorize(
-            token.token, action=f"{self.source}.{tool}", arguments=arguments
+        action = f"{self.source}.{tool}"
+        claims = self._verifier().authorize(token.token, action=action, arguments=arguments)
+        trace.get_current_span().set_attributes(
+            {"coworkers.action": action, "coworkers.decision.id": claims.decision_id}
         )
+        return claims
 
     def app(self) -> Any:
         # Accept requests only for the host this connector is addressed by.
