@@ -32,6 +32,10 @@ RESTRICTED_REPLY = (
     "channels out of AI tools. Nothing from this message was stored or sent to a model. "
     "Ask me in a direct message or an open channel instead."
 )
+ELSEWHERE = (
+    "I'm not set up to work in ~{here}. Ask me in {where}. Nothing from this message was "
+    "stored or sent to a model."
+)
 SLOW_DOWN = "That is a lot of questions in one minute. Give me a moment, then ask again."
 THREAD_CONTEXT = 12  # earlier messages of a thread given to the agent
 THREAD_CHARS = 1_000  # of each: the thread is context for a short question, not a source
@@ -136,6 +140,14 @@ class Bot:
     def skills(self) -> list[Skill]:
         return skills_of(self.manifest)
 
+    @property
+    def channels(self) -> list[str]:
+        """Where its team put it. Chat adds every bot to the default channels as well, so
+        being a member of a channel is not the same as being meant to work there."""
+        home = self.manifest.get("home_channel")
+        listed = [c for c in self.manifest.get("channels") or [] if c != home]
+        return [home, *listed] if home else listed
+
     async def listen(self) -> None:
         while True:
             try:
@@ -238,6 +250,22 @@ class Bot:
                         "channel_id": post["channel_id"],
                         "policy": "platform.floor.restricted-venue",
                     },
+                )
+            return None
+
+        # The channels its team listed, and direct messages. Not stored either.
+        if channel_type != "D" and channel_name not in self.channels:
+            listed = ", ".join(f"~{c}" for c in self.channels)
+            where = f"{listed} or a direct message" if listed else "a direct message"
+            await self.mm.reply(
+                post["channel_id"], root_id, ELSEWHERE.format(here=channel_name, where=where)
+            )
+            async with self.pool.connection() as conn, conn.transaction():
+                await audit.append(
+                    conn,
+                    "venue.refused",
+                    agent_id=self.agent_id,
+                    detail={"channel_id": post["channel_id"], "policy": "agent.channels"},
                 )
             return None
 

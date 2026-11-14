@@ -116,7 +116,10 @@ Had the answer used only sources open to all staff, the last step would post it 
 (see [Who hears the answer](#who-hears-the-answer)).
 
 In a restricted channel the flow stops at step 3: the surface posts a fixed refusal, writes an
-audit event without content, and creates no run. No model is called.
+audit event without content, and creates no run. No model is called. The same happens, with
+a reply that names where to ask instead, in an open channel the agent's version does not list:
+Mattermost adds every bot to its default channels (`town-square`, `off-topic`), so being a
+member of a channel does not mean the team chose it.
 
 ## The token path
 
@@ -510,7 +513,7 @@ stateDiagram-v2
   chat. See [decision 0009](decisions/0009-drafts-act-only-in-the-sandbox.md).
 - **Publishing needs nobody in Mattermost.** The provisioner sees the published agent, creates
   its bot account, stores the token encrypted and adds the bot to its open channels; the surface
-  starts listening within seconds. An agent can never take the name of a person's account.
+  starts listening within seconds, and serves only those channels and direct messages. An agent can never take the name of a person's account.
 - **Suspending is immediate.** The surface stops listening and the token service refuses every
   action (`platform.floor.agent-not-active`), including for runs already in progress.
 - **"Waiting for you"** is one page with everything a person must decide: actions in their
@@ -779,7 +782,7 @@ the tools of sources they hold a live grant for.
 | Postgres queue with leases, suspend and resume | Built, tested |
 | Connectors: code, tickets, wiki | Built, tested against the live stack |
 | Agent loop, action gateway, idempotent writes | Built, tested |
-| Mattermost surface: mention, DM, restricted-channel refusal | Built; mention path covered by `scripts/smoke.py`, refusal verified by hand |
+| Mattermost surface: mention, DM, restricted-channel refusal, only the listed channels | Built; mention path covered by `scripts/smoke.py`, refusals tested and verified by hand |
 | Worker | Built; covered by `scripts/smoke.py` |
 | Approval cards with signed buttons, standing grants | Built, tested; `scripts/smoke.py` passes in containers with the real model (ticket created in Redmine as the asker) |
 | Sign-in through the IdP, roles from groups | Built, tested; verified in a browser and by `scripts/smoke.py` against Keycloak |
@@ -802,7 +805,7 @@ the tools of sources they hold a live grant for.
 | Sharing capacity: per-agent cap, per-person rate limit; surface replicas with failover | Built, tested; failover and two replicas verified live |
 | Configuration: masked secrets with no defaults, `SECRETS_DIR`, production checks, hardened containers | Built, tested; containers verified live |
 | Checks per agent version: written by the team, run as a dry run against the real systems, graded from the audit log, a gate on publishing | Built, tested (`tests/test_checks.py`, `tests/test_console.py`); verified live with the stand-in and the real model, and by `scripts/smoke.py`. Not re-run on a schedule; answers are not judged |
-| Safety suite: 68 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
+| Safety suite: 69 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
 | Quality suite against the real model, baseline, two-model comparison | Built; run on demand; results in [evals/](../evals/README.md) |
 | Load benchmark | Built; results in [BENCHMARK.md](BENCHMARK.md) |
 | Threat model, design write-up, demo script | Written: [THREAT_MODEL.md](THREAT_MODEL.md), [DESIGN.md](DESIGN.md), [DEMO.md](DEMO.md). The residual risks in the threat model are not mitigated |

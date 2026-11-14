@@ -52,7 +52,7 @@ its team approves it.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | What is built, with diagrams |
 | [docs/DEMO.md](docs/DEMO.md) | Fifteen minutes through the running system |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | What could go wrong, which control answers it, and the risks that remain |
-| [docs/SAFETY.md](docs/SAFETY.md) | 68 tested controls, generated from the test suite |
+| [docs/SAFETY.md](docs/SAFETY.md) | 69 tested controls, generated from the test suite |
 | [evals/](evals/README.md) | Quality suite against the real model, with results for two models |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Load benchmark of the run pipeline |
 | [docs/decisions/](docs/decisions/) | One short record per design decision, with the alternatives |

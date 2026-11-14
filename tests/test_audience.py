@@ -39,6 +39,7 @@ ROOM = {
 MANIFEST = {
     "id": "eng-oncall",
     "home_channel": "team-eng-sre-core",
+    "channels": ["eng-all"],
     "description": "Finds owners.",
     "skills": [
         {"id": "ticket", "label": "Open a ticket", "emoji": "ticket", "prompt": "Open a ticket."},
@@ -377,6 +378,49 @@ async def test_an_emoji_in_a_restricted_channel_is_refused_like_a_mention(
     async with pool.connection() as conn:
         cur = await conn.execute("SELECT count(*) AS n FROM runs")
         assert await cur.fetchone() == {"n": 0}  # nothing was stored
+
+
+@pytest.mark.safety(
+    "ROOM-07",
+    "An agent works in a channel its team never chose, because chat put its bot there",
+    "Only the listed channels and direct messages are served; elsewhere it says where to ask, "
+    "before anything is stored",
+)
+async def test_a_mention_outside_the_listed_channels_is_turned_away_before_anything_is_stored(
+    pool: Pool, bot: Bot
+) -> None:
+    post = {"id": "p3", "channel_id": "ts-id", "user_id": "lee-id", "message": "@eng-oncall hi"}
+    event = {"post": json.dumps(post), "mentions": '["bot-id"]', "channel_type": "O"}
+    await bot.on_post({**event, "channel_name": "town-square"})
+
+    (reply,) = posted(bot)
+    assert "~town-square" in reply["message"]
+    assert "~team-eng-sre-core, ~eng-all or a direct message" in reply["message"]
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT count(*) AS n FROM runs")
+        assert await cur.fetchone() == {"n": 0}
+        cur = await conn.execute("SELECT detail FROM audit_events WHERE kind = 'venue.refused'")
+        assert [r["detail"]["policy"] for r in await cur.fetchall()] == ["agent.channels"]
+
+    # Its own team channel and a direct message are served.
+    for i, (channel_type, name) in enumerate([("O", "team-eng-sre-core"), ("D", "")]):
+        post = {**post, "id": f"p4{i}", "message": "@eng-oncall who owns billing?"}
+        await bot.on_post(
+            {**event, "post": json.dumps(post), "channel_type": channel_type, "channel_name": name}
+        )
+    assert await queue.claim(pool, worker="w", lease_seconds=30) is not None
+    assert await queue.claim(pool, worker="w", lease_seconds=30) is not None
+
+
+async def test_an_emoji_outside_the_listed_channels_starts_nothing(pool: Pool, bot: Bot) -> None:
+    mm: Any = bot.mm
+    mm.channels["ts-id"] = {"type": "O", "name": "town-square"}
+    mm.messages["p8"] = {"id": "p8", "channel_id": "ts-id", "user_id": "sam-id", "message": "?"}
+    reaction = {"user_id": "lee-id", "post_id": "p8", "emoji_name": "ticket"}
+    await bot.on_reaction({"reaction": json.dumps(reaction)})
+    assert await queue.claim(pool, worker="w", lease_seconds=30) is None
+    (reply,) = posted(bot)
+    assert "~town-square" in reply["message"]
 
 
 # --- The gateway records it, and button clicks are checked ---

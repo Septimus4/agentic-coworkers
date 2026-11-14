@@ -54,7 +54,7 @@ model obeys the injected instruction completely, and the platform still holds.
 | Documentation for each audience | A user guide by role, an integration API page with its OpenAPI reference, developer and operations guides, as a site served with the console at `/help` | Site build fails on broken links; smoke test fetches it | No search; no versioning |
 | Easy to use | Mention or direct message; skills as buttons; an emoji on any message runs a skill on it; follow-up buttons; approvals as cards with the exact payload | Smoke test through the real Mattermost | Forms for skill parameters, a slash command, streaming |
 | Authentication | People: OpenID Connect with PKCE against the IdP (Keycloak stands in) for the console; Mattermost's own identity in chat. Agents: a registered identity with an owner, and a bot account | Smoke test signs in through Keycloak as two people | Services still share one static secret |
-| Authorization | Cedar policies with three outcomes; a token per action; access to a source granted by the source's owners, with an end date; console rules as tested functions | Property tests on the policies; token and token-service tests; 68 controls in [SAFETY.md](SAFETY.md) | Policy replay against past decisions; access review reminders |
+| Authorization | Cedar policies with three outcomes; a token per action; access to a source granted by the source's owners, with an end date; console rules as tested functions | Property tests on the policies; token and token-service tests; 69 controls in [SAFETY.md](SAFETY.md) | Policy replay against past decisions; access review reminders |
 | Audit | Append-only log, each event committing to the previous one; who asked, which agent and version, which action, which policies decided, the outcome. No content. A console page that verifies the chain | Tamper test | Export; anchoring the chain outside the database |
 | Observability | One OpenTelemetry trace per request across all processes, GenAI conventions, no content in spans; metrics for runs, durations, queue wait, decisions, tokens; every run page links to its trace | Test with an in-memory exporter; checked in Tempo and Prometheus | A dashboard, alerts, logs tied to traces |
 | Scaling | Stateless processes around Postgres as the queue; a waiting run holds no worker; workers scale out; the surface runs as replicas with failover; a per-agent cap and a per-person rate limit share capacity between teams | [BENCHMARK.md](BENCHMARK.md): linear from 1 to 16 slots; about 59 runs per second with model time removed. Failover verified live | An autoscaler; token budgets per team; bots are not rebalanced between replicas |
@@ -185,8 +185,8 @@ and before the context budget, and not again. The load benchmark was re-run and 
 
 ## Time, and how it was built
 
-- The brief suggests about one working day. This took 40 to 60 minutes on 13 November 2026
-  and roughly one working day on 14 November, with a late start and a break in the afternoon.
+- The brief suggests about one working day. This was built in one working day on Saturday
+  14 November 2026, from about 09:30 to 17:00 without a break.
 - That much fits in the time only because of the AI assistance the brief invites. Most of the
   code was written with an AI coding assistant working under the guidelines in
   [AGENTS.md](../AGENTS.md); the commits carry its co-author line. The scope and the main

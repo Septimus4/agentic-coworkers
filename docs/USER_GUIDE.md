@@ -117,8 +117,9 @@ On the agent's page, **Change** opens:
 - **What it is for.** One sentence, shown in the directory. Other agents find yours by it,
   by its skills and by the questions in its checks: by their meaning as well as their words,
   so say plainly what people can ask it.
-- **Channels.** Open channels it joins, besides your team channel. It is never added to
-  private channels.
+- **Channels.** Open channels it works in, besides your team channel and direct messages.
+  Mentioned anywhere else, even where Mattermost put it by default, it says where to ask it
+  instead. It is never added to private channels.
 - **Skills.** One per line: `label | emoji | what to do`. The emoji is optional. Each becomes
   a button, and the emoji starts it from any message. At most six.
 
@@ -228,8 +229,8 @@ version or grant access to a source: those stay with the team and the source's o
 ## Questions people ask
 
 **The agent does not answer.** It may be suspended (see its page in the console), or it is not
-in that channel: an agent joins only the channels its team listed. In a private channel it
-answers only to say that it cannot work there.
+in that channel: an agent works only in the channels its team listed, and says so when
+mentioned elsewhere. In a private channel it answers only to say that it cannot work there.
 
 **Why did it send me a direct message instead of answering in the thread?** See
 ["I answered you in a direct message"](#i-answered-you-in-a-direct-message).

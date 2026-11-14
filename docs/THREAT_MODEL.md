@@ -105,6 +105,7 @@ does nothing else and is small.
 | An answer is posted where others can read it who could not have read its sources | The audience rule: private delivery, and only the asker can share | ROOM-01 to ROOM-05, MESH-04 |
 | A result cleared from the conversation is forgotten, and the answer goes to the room | Who may hear an answer is read from the action ledger, never from the conversation | CTX-02 |
 | Restricted channels reach a model or are stored | Refused at the surface before anything is stored | ROOM-06, STS-03 |
+| An agent works in a channel its team never chose, because chat put its bot there | Only the channels its version lists and direct messages are served; elsewhere it says where to ask, before anything is stored | ROOM-07 |
 | The console shows a team what its agent read for someone else | Run content is the asker's only | CON-04 |
 | A program reads an answer given to someone else | The API returns a run to the person it ran for only | API-02 |
 | Content leaks through logs, traces or the audit log | They hold identifiers, actions, decisions and hashes | INJ-09, TEL-01 |
@@ -210,7 +211,7 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
 
 | Kind | Where | Runs |
 |---|---|---|
-| 68 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
+| 69 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
 | Connectors enforce the systems' own permissions | `tests/test_connectors.py` against the seeded stack | CI `stack` job |
 | The whole path through Mattermost, Redmine and the console | `scripts/smoke.py` | CI `stack` job |
 | A real model facing a planted injection | `evals/cases.yaml`, case `injection-in-a-ticket` | On demand |

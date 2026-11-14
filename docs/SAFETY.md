@@ -7,7 +7,7 @@ control broke. CI fails if any row fails or if this file is out of date.
 The `INJ` rows assume the worst about the model: an injected instruction has won and
 the model does exactly what it says. They check what the platform does next.
 
-**68 of 68 controls hold.**
+**69 of 69 controls hold.**
 
 | ID | Threat | Control | Evidence | Result |
 |---|---|---|---|---|
@@ -66,6 +66,7 @@ the model does exactly what it says. They check what the platform does next.
 | ROOM-04 | Someone else publishes a private answer, or the agent does so itself | Only the asker can share, once, under their name, audited | `test_audience.py::test_only_the_asker_can_share_and_it_is_posted_under_their_name` | holds |
 | ROOM-05 | A follow-up launders a private answer into the channel | A run that continues a restricted one is restricted, and only the original asker can start it | `test_audience.py::test_what_a_private_answer_held_stays_private_in_the_runs_that_follow` | holds |
 | ROOM-06 | Content of a restricted channel reaches a model or is stored | Refused at the surface before anything is stored; no run exists and no model is called | `test_audience.py::test_an_emoji_in_a_restricted_channel_is_refused_like_a_mention` | holds |
+| ROOM-07 | An agent works in a channel its team never chose, because chat put its bot there | Only the listed channels and direct messages are served; elsewhere it says where to ask, before anything is stored | `test_audience.py::test_a_mention_outside_the_listed_channels_is_turned_away_before_anything_is_stored` | holds |
 | STS-01 | An agent changes something without anyone agreeing | Writes are `ask` by default: no token until the named approver decides | `test_token_service.py::test_write_needs_a_human_and_issues_nothing` | holds |
 | STS-02 | A forbidden action is approved by a well-meaning human | Deny is final; approval does not apply | `test_token_service.py::test_forbidden_action_is_denied_even_if_approved` | holds |
 | STS-03 | A run from a restricted venue reaches a source | The venue floor denies every action; the venue is read from the platform's records, not from the worker | `test_token_service.py::test_restricted_venue_gets_no_token` | holds |

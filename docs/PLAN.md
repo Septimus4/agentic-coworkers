@@ -495,7 +495,7 @@ Run against the live stack. Scripts are throwaway; the facts are what matter.
 | MCP SDK | Version 2.3 (renamed APIs, pin it). Has built-in bearer verification and resource-server metadata. An ES256 token with subject, actor, audience and scope is accepted; wrong audience, expired or malformed → 401; wrong scope → tool error | Connectors need very little custom auth code. |
 | Model endpoint | OpenAI key works. Tool calling over chat completions works with `gpt-5.5`, `gpt-5.4*` and `o3`. The `gpt-6*` models refuse function tools on chat completions and require the newer Responses API, where a full tool round trip succeeded with `gpt-6.1-sol` | The chat-completions adapter stays the portable default (Anthropic, local servers, `gpt-5.5`). Using a `gpt-6*` model needs a second adapter for the Responses API behind the same interface. An alias gains an `api: chat \| responses` field. |
 
-## References checked on 2026-11-13
+## References checked on 2026-11-14
 
 - [OpenID AuthZEN Authorization API 1.0, final](https://openid.net/specs/authorization-api-1_0-final.html) ([approval notice, January 2026](https://openid.net/authorization-api-1-0-final-specification-approved/))
 - [RFC 8693, OAuth 2.0 Token Exchange](https://www.rfc-editor.org/rfc/rfc8693)
