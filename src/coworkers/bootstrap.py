@@ -297,6 +297,32 @@ def write_realm(mm: httpx.Client, console_url: str, console_secret: str) -> None
                 },
                 "protocolMappers": [group_mapper],
             },
+            {
+                # Programs that call the integration API for a signed-in person (scripts, CLIs,
+                # IDE assistants). A public client: the device flow, or the code flow with PKCE
+                # on a loopback address. Its tokens name the API as their audience.
+                "clientId": "coworkers-cli",
+                "publicClient": True,
+                "standardFlowEnabled": True,
+                "directAccessGrantsEnabled": False,
+                "redirectUris": ["http://127.0.0.1:8765/callback"],
+                "attributes": {
+                    "pkce.code.challenge.method": "S256",
+                    "oauth2.device.authorization.grant.enabled": "true",
+                },
+                "protocolMappers": [
+                    {
+                        "name": "api-audience",
+                        "protocol": "openid-connect",
+                        "protocolMapper": "oidc-audience-mapper",
+                        "config": {
+                            "included.custom.audience": get_settings().api_audience,
+                            "access.token.claim": "true",
+                            "id.token.claim": "false",
+                        },
+                    }
+                ],
+            },
         ],
     }
     REALM_FILE.parent.mkdir(parents=True, exist_ok=True)

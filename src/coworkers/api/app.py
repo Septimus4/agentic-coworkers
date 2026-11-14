@@ -1,4 +1,5 @@
-"""Control plane: the token service, the approval callback from chat, and the web console."""
+"""Control plane: the token service, the button callback from chat, the web console, and
+the integration API (mounted from ``v1``)."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
 from coworkers import approvals, audience, skills, telemetry
+from coworkers.api import v1
 from coworkers.config import get_settings
 from coworkers.console import actions, auth, views
 from coworkers.mesh import Delegated
@@ -37,6 +39,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.pool = pool
     app.state.engine = PolicyEngine.from_dir(settings.policy_dir)
     app.state.tokens = TokenService(pool, app.state.engine, issuer)
+    v1.app.state.pool = pool
+    v1.app.state.tokens = v1.AccessTokens.from_settings(settings)
     yield
     await pool.close()
 
@@ -45,6 +49,9 @@ telemetry.setup("api")
 app = FastAPI(
     title="Coworkers control plane",
     lifespan=lifespan,
+    # These routes are for the platform's own processes and for browsers. The API meant for
+    # other programs is `v1`, which publishes its own description.
+    openapi_url=None,
     # FastAPI's own tracing, limited to requests that belong to a run and kept free of content.
     telemetry={"exclude": telemetry.untraced, "logs": False, "operation_spans": False},
 )
@@ -61,6 +68,7 @@ app.add_middleware(
     https_only=get_settings().cookie_secure,
 )
 app.mount("/static", StaticFiles(directory=views.STATIC), name="static")
+app.mount("/api/v1", v1.app)
 app.include_router(auth.router)
 app.include_router(views.router)
 app.include_router(actions.router)

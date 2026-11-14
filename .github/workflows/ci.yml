@@ -38,7 +38,7 @@ jobs:
       - run: uv run pytest -q
       - name: Safety suite, and its report is up to date
         run: |
-          uv run pytest -q -m safety --safety-report docs/SAFETY.md
+          uv run pytest -q -m safety --safety-report=docs/SAFETY.md
           git diff --exit-code docs/SAFETY.md
 
   # The whole thing, from a clean clone: Foo's systems restored from the seed, the IdP, the

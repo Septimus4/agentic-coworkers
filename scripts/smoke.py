@@ -4,24 +4,30 @@ Posts as a seeded user, waits for the agent, clicks approval buttons through Mat
 own API, and checks the result in Redmine. It follows answers into direct messages where the
 audience rule sends them, shares one back, and starts a skill with an emoji. Then it signs in
 to the console through Keycloak as two people, checks that their roles apply and that
-suspending an agent silences it.
+suspending an agent silences it. Last, it asks the agent through the integration API with
+an access token.
 Works with a real model or with the rule-based stand-in (``MODEL_DEFAULT=scripted``). Exits
 non-zero on the first failed expectation.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import re
+import secrets
 import sys
 import time
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
 MM = "http://localhost:8065/api/v4"
 REDMINE = "http://localhost:3080"
 CONSOLE = "http://localhost:8000"
+IDP = "http://localhost:8180/realms/foo"
 OWNER = "ada.lopez"  # on the team that owns the agent
 USER, USER_PASSWORD = "lee.kowalski", "Foo-User-2026!"  # noqa: S105 - seeded demo account
 ADMIN, ADMIN_PASSWORD = "admin", "Foo-Admin-2026!"  # noqa: S105 - seeded demo account
@@ -55,6 +61,47 @@ def console_login(user: str, password: str) -> httpx.Client:
     client.headers["X-CSRF-Token"] = token.group(1)
     client.headers["Accept"] = "text/html"
     return client
+
+
+def api_login(user: str, password: str) -> httpx.Client:
+    """An access token for the integration API, the way a CLI gets one: code flow with PKCE."""
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=")
+    redirect = "http://127.0.0.1:8765/callback"
+    with httpx.Client(base_url=f"{IDP}/protocol/openid-connect", timeout=30) as idp:
+        form = idp.get(
+            "/auth",
+            params={
+                "client_id": "coworkers-cli",
+                "response_type": "code",
+                "scope": "openid",
+                "redirect_uri": redirect,
+                "code_challenge": challenge.decode(),
+                "code_challenge_method": "S256",
+            },
+        )
+        action = re.search(r'<form[^>]+action="([^"]+)"', form.text)
+        assert action, "no sign-in form: is Keycloak running?"
+        cookies = "; ".join(f"{c.name}={c.value}" for c in idp.cookies.jar)
+        back = idp.post(
+            html.unescape(action.group(1)),
+            data={"username": user, "password": password},
+            headers={"Cookie": cookies},
+        )
+        code = parse_qs(urlsplit(back.headers.get("location", "")).query).get("code")
+        assert code, f"sign-in as {user} returned no code"
+        token = idp.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": "coworkers-cli",
+                "code": code[0],
+                "redirect_uri": redirect,
+                "code_verifier": verifier,
+            },
+        ).raise_for_status()
+    headers = {"Authorization": f"Bearer {token.json()['access_token']}"}
+    return httpx.Client(base_url=f"{CONSOLE}/api/v1", headers=headers, timeout=30)
 
 
 def check(condition: bool, what: str) -> None:
@@ -235,6 +282,21 @@ def main() -> None:
     time.sleep(4)
     thread = Thread(user, channel("eng-all"), f"@{AGENT} who owns billing?", direct)
     thread.wait(lambda p: "team-eng-billing" in p["message"], "answer after resuming", private=True)
+
+    print("6. Integration API: another program asks, as a signed-in person")
+    as_user, as_owner = api_login(USER, USER_PASSWORD), api_login(OWNER, USER_PASSWORD)
+    check(AGENT in [a["id"] for a in as_user.get("/agents").json()], "the directory lists it")
+    started = as_user.post(f"/agents/{AGENT}/runs", json={"question": "who owns billing?"})
+    check(started.status_code == 202, "a question is accepted")
+    run = started.json()
+    deadline = time.monotonic() + TIMEOUT
+    while run["status"] == "working" and time.monotonic() < deadline:
+        time.sleep(1)
+        run = as_user.get(f"/runs/{run['id']}").json()
+    check(run["status"] == "done" and "team-eng-billing" in run["answer"], "and answered")
+    check(as_owner.get(f"/runs/{run['id']}").status_code == 404, "for nobody else to read")
+    unsigned = httpx.get(f"{CONSOLE}/api/v1/agents", timeout=30)
+    check(unsigned.status_code == 401, "and not without a token")
 
     print("\nsmoke test passed")
 

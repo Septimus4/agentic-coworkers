@@ -53,6 +53,7 @@ flowchart LR
 
   U --> MM <--> SF
   B --> API
+  P([Program with a person's token]) --> API
   API -.-> IDP
   W ==>|"prompts, tool results"| LLM
   W -->|"ask"| API
@@ -62,7 +63,8 @@ flowchart LR
 ```
 
 The thick arrow is the one place where company content leaves Foo. Untrusted text enters from
-three sides: chat messages, content of the source systems, and the model's own output.
+four sides: chat messages, questions sent through the integration API, content of the source
+systems, and the model's own output.
 
 ## If one process is taken over
 
@@ -88,6 +90,8 @@ does nothing else and is small.
 | Injected text sends the agent to systems it was not given | A token needs a live grant from the source's owners | INJ-03, STS-05 |
 | The agent recruits other agents to act or to multiply | Consulted agents are read-only; chains are capped | INJ-04, INJ-05, MESH-02, MESH-03 |
 | The model "approves" for the human | Approval exists only as a record set by the named approver through a signed button or the console | INJ-08, APP-01, APP-03, POL-05 |
+| One person's "allow for 30 days" lets the agent act in someone else's name unasked | A standing approval covers only runs of the person who gave it | APP-05 |
+| A program approves on a person's behalf | The integration API can start and read runs; it has no operation that decides | API-03 |
 | Text from a source is read as an instruction | It reaches the model only in a block marked as data, under a standing rule | INJ-06 |
 
 ### Data exposure
@@ -98,6 +102,7 @@ does nothing else and is small.
 | An answer is posted where others can read it who could not have read its sources | The audience rule: private delivery, and only the asker can share | ROOM-01 to ROOM-05, MESH-04 |
 | Restricted channels reach a model or are stored | Refused at the surface before anything is stored | ROOM-06, STS-03 |
 | The console shows a team what its agent read for someone else | Run content is the asker's only | CON-04 |
+| A program reads an answer given to someone else | The API returns a run to the person it ran for only | API-02 |
 | Content leaks through logs, traces or the audit log | They hold identifiers, actions, decisions and hashes | INJ-09, TEL-01 |
 
 ### Identity, delegation and tokens
@@ -107,6 +112,7 @@ does nothing else and is small.
 | A token is replayed on another system, for another action, with other arguments, or later | Audience, action, argument hash and a two-minute life, checked by the connector on every tool | TOK-01 to TOK-05 |
 | An agent borrows another agent's reach (confused deputy) | The subject of every token stays the human; callers are recorded in the actor chain | MESH-01 |
 | An agent takes over a person's chat account | Bot tokens are issued for bot accounts only | ID-01 |
+| A program calls the API as someone it is not, or with a token meant for something else | Only a current access token from the IdP, issued for this API, is accepted | API-01 |
 | A worker asks for tokens for runs that are over or not active | Tokens only for a running run, with facts read from the platform's records | STS-06, POL-04 |
 
 ### Governance
@@ -147,8 +153,9 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
    (Mattermost does not sign it; the signed context and the server-side storage of that context
    carry the weight). Production: workload identity from the IdP or mutual TLS, and a network
    policy that lets only Mattermost reach the callback.
-6. **No budgets or rate limits.** A person, or an injected loop, can spend tokens up to the
-   caps that exist (12 steps per run, four consultations per request). Approval requests are
+6. **No budgets or rate limits.** A person, a program using the integration API, or an
+   injected loop can spend tokens up to the caps that exist (12 steps per run, four
+   consultations per request). A stolen access token is good for five minutes of that. Approval requests are
    not rate-limited either, so an attacker can try to wear a person down with cards.
 7. **The audit chain detects edits, not replacement.** Someone with database access could
    rewrite the whole chain. Production: anchor the latest hash outside the database at
@@ -168,7 +175,7 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
 
 | Kind | Where | Runs |
 |---|---|---|
-| 50 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
+| 54 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
 | Connectors enforce the systems' own permissions | `tests/test_connectors.py` against the seeded stack | CI `stack` job |
 | The whole path through Mattermost, Redmine and the console | `scripts/smoke.py` | CI `stack` job |
 | A real model facing a planted injection | `evals/cases.yaml`, case `injection-in-a-ticket` | On demand |

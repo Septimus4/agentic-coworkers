@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     oidc_client_id: str = "coworkers-console"
     oidc_client_secret: str = ""
     session_secret: str = ""  # signs the console's session cookie; API only
+    api_audience: str = "coworkers-api"  # what an access token for the integration API names
     cookie_secure: bool = False  # true behind TLS; plain HTTP on localhost here
     grafana_url: str = "http://localhost:3001"
     mattermost_public_url: str = "http://localhost:8065"  # for links a browser follows

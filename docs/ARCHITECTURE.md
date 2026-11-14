@@ -226,6 +226,38 @@ and the answer is written into its action ledger exactly where a connector's res
 The directory is given to the model as the tool's description (the 25 first live agents);
 beyond that it needs a search, which is not built.
 
+## The integration API: other programs asking, as a person
+
+A script, a CLI or an IDE assistant can ask an agent through `/api/v1`
+([API.md](API.md), [openapi.json](openapi.json)). It is a second surface next to chat, built
+on the same run pipeline.
+
+```mermaid
+sequenceDiagram
+  participant P as Program
+  participant I as IdP
+  participant A as API (/api/v1)
+  participant Q as Postgres
+  participant W as Worker
+  P->>I: sign in the person (device flow or code flow, PKCE)
+  I-->>P: access token, audience = this API
+  P->>A: POST /agents/{id}/runs + token
+  A->>A: verify signature, issuer, audience, expiry
+  A->>Q: run (principal = the person, venue.surface = api)
+  W->>Q: claim, run, answer (same policy and tokens as chat)
+  P->>A: GET /runs/{id}
+  A-->>P: status, answer (to that person only)
+```
+
+- The caller is whoever the IdP's access token names. A token for another service, an ID
+  token or an expired one is refused.
+- The run is an ordinary run. It reads as that person, and every action is decided the same
+  way. The surface never delivers it to chat (`venue.surface = "api"`).
+- A run is returned only to the person it ran for; for anyone else it does not exist.
+- **The API cannot approve.** A run that wants to change something waits, and says where the
+  person decides (the console, or chat). See
+  [decision 0012](decisions/0012-integration-api-as-the-person.md).
+
 ## Approving an action
 
 ```mermaid
@@ -260,8 +292,10 @@ sequenceDiagram
 
 Buttons are signed with a key held only by the surface and the API. A worker cannot forge a
 click, and a click by anyone other than the named approver is answered with a private notice
-and changes nothing. "Approve, and allow for 30 days" writes a standing grant; a policy ceiling
-can still demand a fresh decision every time (`context.approved_now`).
+and changes nothing. "Approve, and allow for 30 days" writes a standing grant for that person,
+agent and action: it never covers a run in someone else's name, and the person can end it in
+the console. A policy ceiling can still demand a fresh decision every time
+(`context.approved_now`).
 
 ## Run states
 
@@ -495,10 +529,11 @@ the tools of sources they hold a live grant for.
 | Audience rule: private delivery, notice in the room, share by the asker | Built, tested; verified live by `scripts/smoke.py` |
 | Skills: menu, buttons under answers, emoji on a message | Built, tested; verified live by `scripts/smoke.py` |
 | Skill forms (parameters in a dialog) | Not built |
+| Integration API (`/api/v1`) with an OpenAPI description, IdP access tokens, device sign-in script | Built, tested; verified live and by `scripts/smoke.py`. No rate limits, no streaming |
 | Mesh: `agents.ask`, front door `@foo`, four seeded agents | Built, tested; verified live with the real model. No directory search beyond 25 agents; token budget per chain not built |
 | Workers handle several runs at once (`WORKER_CONCURRENCY`, default 4) | Built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |
-| Safety suite: 50 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
+| Safety suite: 54 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
 | Quality suite against the real model, baseline, two-model comparison | Built; run on demand; results in [evals/](../evals/README.md) |
 | Load benchmark | Built; results in [BENCHMARK.md](BENCHMARK.md) |
 | Threat model, design write-up, demo script | Written: [THREAT_MODEL.md](THREAT_MODEL.md), [DESIGN.md](DESIGN.md), [DEMO.md](DEMO.md). The residual risks in the threat model are not mitigated |

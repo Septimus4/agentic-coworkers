@@ -17,3 +17,4 @@ old ones, supersede them.
 | [0009](0009-drafts-act-only-in-the-sandbox.md) | A draft agent can act, but only in the console sandbox |
 | [0010](0010-strict-audience-rule.md) | A strict audience rule, with sharing left to the asker |
 | [0011](0011-mesh-as-runs-for-the-same-person.md) | The mesh: a consulted agent is a run of its own, for the same person, read-only |
+| [0012](0012-integration-api-as-the-person.md) | The integration API acts as a signed-in person and cannot approve |
