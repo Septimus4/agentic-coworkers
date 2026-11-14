@@ -61,6 +61,16 @@ def main() -> None:
     path.chmod(0o600)
     print(f"wrote {path} ({', '.join(env)})")
 
+    platform = SECRETS / "platform.env"
+    if not platform.exists():
+        from cryptography.fernet import Fernet
+
+        platform.write_text(
+            f"SERVICE_SECRET={secrets.token_urlsafe(32)}\nSECRET_KEY={Fernet.generate_key().decode()}\n"
+        )
+        platform.chmod(0o600)
+        print(f"wrote {platform}")
+
     write_realm(mm)
 
 
