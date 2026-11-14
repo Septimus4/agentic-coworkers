@@ -10,13 +10,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 import websockets
 from cryptography.fernet import Fernet
 
 from coworkers import approvals, telemetry
+from coworkers.audience import RESTRICTED_RUN
 from coworkers.config import get_settings
+from coworkers.skills import Skill, skills_of
 from coworkers.store import audit, queue
 from coworkers.store.db import Pool, apply_schema, open_pool
 from coworkers.surface.mattermost import Mattermost
@@ -29,6 +32,86 @@ RESTRICTED_REPLY = (
     "Ask me in a direct message or an open channel instead."
 )
 THREAD_CONTEXT = 12
+MAX_OFFERED = 3
+
+
+MENU_WORDS = {"", "help", "?", "hi", "hello"}
+NOTICE = (
+    ":lock: @{user} {what} in a direct message: it uses {sources} that not everyone in this "
+    "channel can open.{share}"
+)
+
+
+def _listed(sources: list[str]) -> str:
+    if not sources:
+        return "earlier results"
+    return sources[0] if len(sources) == 1 else ", ".join(sources[:-1]) + " and " + sources[-1]
+
+
+def button(
+    action_id: str, label: str, context: dict[str, str], style: str = "default"
+) -> dict[str, Any]:
+    """A button whose click reaches the API. Mattermost keeps the context on the server."""
+    return {
+        "id": re.sub(r"[^a-z0-9]", "", action_id.lower()),  # Mattermost allows letters and digits
+        "name": label,
+        "style": style,
+        "integration": {
+            "url": f"{get_settings().callback_url}/mattermost/actions",
+            "context": context,
+        },
+    }
+
+
+def skill_buttons(run_id: Any, offered: list[Skill]) -> list[dict[str, Any]]:
+    secret = get_settings().action_secret
+    return [
+        button(
+            f"skill{skill.id}",
+            skill.label,
+            {
+                "kind": "skill",
+                "run_id": str(run_id),
+                "skill": skill.id,
+                "sig": approvals.sign(secret, "skill", str(run_id), skill.id),
+            },
+        )
+        for skill in offered[:MAX_OFFERED]
+    ]
+
+
+def approval_card(where: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+    """The exact action and arguments, with buttons only the surface could have signed."""
+    secret = get_settings().action_secret
+    approval_id = payload["approval_id"]
+    return {
+        **where,
+        "message": f"@{payload['approver']} I need your decision before I do this in your name.",
+        "props": {
+            "attachments": [
+                {
+                    "title": payload["action"],
+                    "fields": [
+                        {"title": key, "value": str(value), "short": len(str(value)) < 40}
+                        for key, value in payload["arguments"].items()
+                    ],
+                    "actions": [
+                        button(
+                            choice,
+                            label,
+                            {
+                                "approval_id": approval_id,
+                                "choice": choice,
+                                "sig": approvals.sign(secret, approval_id, choice),
+                            },
+                            style,
+                        )
+                        for choice, label, style in BUTTONS
+                    ],
+                }
+            ]
+        },
+    }
 
 
 class Bot:
@@ -39,9 +122,16 @@ class Bot:
         self.agent_id: str = agent["id"]
         self.version: int = agent["published_version"]
         self.user_id: str = agent["bot_user_id"]
+        self.manifest: dict[str, Any] = agent["manifest"]
         self.mm = client
         self.listening: asyncio.Task[None] | None = None
         self._users: dict[str, str] = {}
+        self._channels: dict[str, dict[str, Any]] = {}
+        self._direct: dict[str, str] = {}
+
+    @property
+    def skills(self) -> list[Skill]:
+        return skills_of(self.manifest)
 
     async def listen(self) -> None:
         while True:
@@ -55,9 +145,13 @@ class Bot:
                         event = json.loads(raw)
                         if event.get("event") == "posted":
                             await self.on_post(event["data"])
+                        elif event.get("event") == "reaction_added":
+                            await self.on_reaction(event["data"])
             except Exception:  # reconnect on anything; intake is idempotent
                 log.exception("%s connection lost, retrying", self.agent_id)
                 await asyncio.sleep(2)
+
+    # --- Intake: a mention, a direct message, or a reaction ----------------------------------
 
     async def on_post(self, data: dict[str, Any]) -> None:
         post = json.loads(data["post"])
@@ -71,25 +165,66 @@ class Bot:
         mentioned = self.user_id in json.loads(data.get("mentions") or "[]")
         if not (direct or mentioned):
             return
+        await self.intake(
+            post,
+            user_id=post["user_id"],
+            channel_type=data.get("channel_type", ""),
+            channel_name=data.get("channel_name", ""),
+            text=post["message"],
+            event_key=f"mattermost:{post['id']}:{self.agent_id}",
+        )
+
+    async def on_reaction(self, data: dict[str, Any]) -> None:
+        """An emoji that stands for one of this agent's skills, put on any message."""
+        reaction = json.loads(data["reaction"])
+        skill = next((s for s in self.skills if s.emoji == reaction["emoji_name"]), None)
+        if skill is None or reaction["user_id"] == self.user_id:
+            return
+        post = await self.mm.get(f"/posts/{reaction['post_id']}")
+        channel = await self.channel(post["channel_id"])
+        author = await self.username(post["user_id"])
+        await self.intake(
+            post,
+            user_id=reaction["user_id"],
+            channel_type=channel["type"],
+            channel_name=channel["name"],
+            text=f"{skill.prompt}\n\nThe message this is about, written by {author}:\n"
+            f"{post['message']}",
+            event_key=f"mattermost:reaction:{post['id']}:{skill.id}:{reaction['user_id']}:"
+            f"{self.agent_id}",
+            skill=skill.id,
+        )
+
+    async def intake(self, post: dict[str, Any], *, channel_type: str, **request: Any) -> None:
         with telemetry.tracer.start_as_current_span(
             "mattermost.message",
             kind=telemetry.trace.SpanKind.CONSUMER,
             attributes={
                 "gen_ai.agent.name": self.agent_id,
                 "coworkers.surface": "mattermost",
-                "coworkers.venue.restricted": data.get("channel_type") in ("P", "G"),
+                "coworkers.venue.restricted": channel_type in ("P", "G"),
             },
         ) as span:
-            run_id = await self.accept(post, data)
+            run_id = await self.accept(post, channel_type=channel_type, **request)
             if run_id:
                 span.set_attribute("coworkers.run.id", str(run_id))
 
-    async def accept(self, post: dict[str, Any], data: dict[str, Any]) -> Any:
-        """Refuse a restricted venue, or queue a run. Returns the run id if one was created."""
+    async def accept(
+        self,
+        post: dict[str, Any],
+        *,
+        user_id: str,
+        channel_type: str,
+        channel_name: str,
+        text: str,
+        event_key: str,
+        skill: str | None = None,
+    ) -> Any:
+        """Refuse a restricted venue, show the menu, or queue a run. Returns the run id."""
         root_id = post.get("root_id") or post["id"]
 
         # Venue floor, before anything is stored or any model is involved.
-        if data.get("channel_type") in ("P", "G"):
+        if channel_type in ("P", "G"):
             await self.mm.reply(post["channel_id"], root_id, RESTRICTED_REPLY)
             async with self.pool.connection() as conn, conn.transaction():
                 await audit.append(
@@ -106,23 +241,45 @@ class Bot:
         venue = {
             "surface": "mattermost",
             "channel_id": post["channel_id"],
-            "channel_name": data.get("channel_name"),
-            "channel_type": data.get("channel_type"),
+            "channel_name": channel_name,
+            "channel_type": channel_type,
             "root_id": root_id,
             "post_id": post["id"],
+            "user_id": user_id,
             "restricted": False,
         }
+        # Mentioned with nothing to do: offer the skills instead of asking for a prompt.
+        asked = re.sub(rf"@{re.escape(self.agent_id)}\b", "", text).strip().lower()
+        menu = skill is None and bool(self.skills) and asked in MENU_WORDS
         run_id = await queue.enqueue(
             self.pool,
             agent_id=self.agent_id,
             agent_version=self.version,
-            event_key=f"mattermost:{post['id']}:{self.agent_id}",
-            principal=await self.username(post["user_id"]),
+            event_key=event_key,
+            principal=await self.username(user_id),
             venue=venue,
-            input={"text": post["message"], "thread": await self.thread(post, root_id)},
+            input={
+                "text": "" if menu else text,
+                "thread": await self.thread(post, root_id),
+                **({"skill": skill} if skill else {}),
+            },
             trace_context=telemetry.carrier(),
+            answered=menu,
         )
-        if run_id:
+        if run_id is None:
+            return None
+        if menu:
+            await self.mm.post(
+                "/posts",
+                {
+                    "channel_id": post["channel_id"],
+                    "root_id": root_id,
+                    "message": f"{self.manifest.get('description', '')}\n"
+                    "Pick one, or just ask me in your own words.",
+                    "props": {"attachments": [{"actions": skill_buttons(run_id, self.skills)}]},
+                },
+            )
+        else:
             await self.mm.react(self.user_id, post["id"], "eyes")
         return run_id
 
@@ -130,6 +287,11 @@ class Bot:
         if user_id not in self._users:
             self._users[user_id] = (await self.mm.get(f"/users/{user_id}"))["username"]
         return self._users[user_id]
+
+    async def channel(self, channel_id: str) -> dict[str, Any]:
+        if channel_id not in self._channels:
+            self._channels[channel_id] = await self.mm.get(f"/channels/{channel_id}")
+        return self._channels[channel_id]
 
     async def thread(self, post: dict[str, Any], root_id: str) -> list[dict[str, str]]:
         """Earlier messages of the same thread, so short questions have their context."""
@@ -143,6 +305,61 @@ class Bot:
             for p in earlier[-THREAD_CONTEXT:]
         ]
 
+    # --- Delivery: to the room, or to the asker alone ------------------------------------------
+
+    async def deliver(self, row: dict[str, Any]) -> None:
+        """Post one outbox message where its audience allows (see ``coworkers.audience``)."""
+        venue, payload = row["venue"], row["payload"]
+        shared_by = payload.get("shared_by")
+        room = {"channel_id": venue["channel_id"], "root_id": venue["root_id"]}
+        in_room = venue.get("channel_type") != "D"
+        private = in_room and row["restricted"] and not shared_by
+        where = room
+        if private:
+            where = {"channel_id": await self.direct_channel(venue["user_id"]), "root_id": ""}
+
+        if row["kind"] == "approval":
+            await self.mm.post("/posts", approval_card(where, payload))
+        else:
+            text, actions = payload["text"], []
+            if shared_by:
+                text += f"\n\n_Shared here by @{shared_by}._"
+            elif row["state"] == "done":
+                offered = [s for s in self.skills if s.id != row["skill"]]
+                actions = skill_buttons(row["run_id"], offered)
+            if private:
+                link = f"{get_settings().mattermost_public_url}/foo/pl/{venue['post_id']}"
+                text = f"About [your question in ~{venue['channel_name']}]({link}):\n\n{text}"
+                context = {
+                    "kind": "share",
+                    "run_id": str(row["run_id"]),
+                    "sig": approvals.sign(
+                        get_settings().action_secret, "share", str(row["run_id"])
+                    ),
+                }
+                label = f"Share in {venue['channel_name']}"
+                actions.insert(0, button("share", label, context, "primary"))
+            attachments = [{"actions": actions}] if actions else []
+            await self.mm.post(
+                "/posts", {**where, "message": text, "props": {"attachments": attachments}}
+            )
+
+        if private:
+            reply = row["kind"] != "approval"
+            notice = NOTICE.format(
+                user=row["principal"],
+                what="I answered you" if reply else "I sent you a request to approve",
+                sources=_listed(row["restricted_sources"]),
+                share=" You can share the answer here from there." if reply else "",
+            )
+            await self.mm.reply(room["channel_id"], room["root_id"], notice)
+
+    async def direct_channel(self, user_id: str) -> str:
+        if user_id not in self._direct:
+            channel = await self.mm.post("/channels/direct", [self.user_id, user_id])
+            self._direct[user_id] = channel["id"]
+        return self._direct[user_id]
+
 
 BUTTONS = (
     ("approve", "Approve", "good"),
@@ -150,82 +367,46 @@ BUTTONS = (
     ("decline", "Decline", "danger"),
 )
 
+# Each waiting message with what the audience rule needs: did its run read anything that not
+# every employee may see, and from which sources.
+OUTBOX = (
+    "SELECT o.id, o.kind, o.payload, r.id AS run_id, r.agent_id, r.principal, r.venue, "  # noqa: S608
+    "r.state, r.input->>'skill' AS skill, r.trace_context, "
+    f"{RESTRICTED_RUN} AS restricted, "
+    "ARRAY(SELECT DISTINCT split_part(x.action, '.', 1) FROM actions x WHERE x.run_id = r.id "
+    " AND x.result->>'restricted' = 'true' ORDER BY 1) AS restricted_sources "
+    "FROM outbox o JOIN runs r ON r.id = o.run_id WHERE o.delivered_at IS NULL "
+    "AND r.venue->>'surface' = 'mattermost' ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 10"
+)
 
-def approval_card(venue: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
-    """The exact action and arguments, with buttons only the surface could have signed."""
-    settings = get_settings()
-    arguments = payload["arguments"]
-    return {
-        "channel_id": venue["channel_id"],
-        "root_id": venue["root_id"],
-        "message": f"@{payload['approver']} I need your decision before I do this in your name.",
-        "props": {
-            "attachments": [
-                {
-                    "title": payload["action"],
-                    "fields": [
-                        {"title": key, "value": str(value), "short": len(str(value)) < 40}
-                        for key, value in arguments.items()
-                    ],
-                    "actions": [
-                        {
-                            "id": choice.replace("_", ""),
-                            "name": label,
-                            "style": style,
-                            "integration": {
-                                "url": f"{settings.callback_url}/mattermost/actions",
-                                "context": {
-                                    "approval_id": payload["approval_id"],
-                                    "choice": choice,
-                                    "sig": approvals.sign(
-                                        settings.action_secret, payload["approval_id"], choice
-                                    ),
-                                },
-                            },
-                        }
-                        for choice, label, style in BUTTONS
-                    ],
-                }
-            ]
-        },
-    }
+
+async def deliver_once(pool: Pool, bots: dict[str, Bot]) -> int:
+    """Post what workers left in the outbox. Claimed with SKIP LOCKED so replicas can share."""
+    async with pool.connection() as conn, conn.transaction():
+        cur = await conn.execute(OUTBOX)
+        rows = await cur.fetchall()
+        for row in rows:
+            bot = bots.get(row["agent_id"])
+            if bot is None:
+                continue
+            try:
+                with telemetry.tracer.start_as_current_span(
+                    f"mattermost.deliver {row['kind']}",
+                    context=telemetry.context_from(row["trace_context"]),
+                    kind=telemetry.trace.SpanKind.PRODUCER,
+                    attributes={"coworkers.audience.restricted": row["restricted"]},
+                ):
+                    await bot.deliver(row)
+            except Exception:
+                # One undeliverable message must not stop delivery of the others.
+                log.exception("outbox %s could not be delivered; dropping it", row["id"])
+            await conn.execute("UPDATE outbox SET delivered_at = now() WHERE id = %s", (row["id"],))
+    return len(rows)
 
 
 async def deliver(pool: Pool, bots: dict[str, Bot]) -> None:
-    """Post what workers left in the outbox. Claimed with SKIP LOCKED so replicas can share."""
     while True:
-        async with pool.connection() as conn, conn.transaction():
-            cur = await conn.execute(
-                "SELECT o.id, o.kind, o.payload, r.agent_id, r.venue, r.trace_context "
-                "FROM outbox o JOIN runs r ON r.id = o.run_id WHERE o.delivered_at IS NULL "
-                "AND r.venue->>'surface' = 'mattermost' "
-                "ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 10"
-            )
-            rows = await cur.fetchall()
-            for row in rows:
-                bot = bots.get(row["agent_id"])
-                if bot is None:
-                    continue
-                venue = row["venue"]
-                try:
-                    with telemetry.tracer.start_as_current_span(
-                        f"mattermost.deliver {row['kind']}",
-                        context=telemetry.context_from(row["trace_context"]),
-                        kind=telemetry.trace.SpanKind.PRODUCER,
-                    ):
-                        if row["kind"] == "approval":
-                            await bot.mm.post("/posts", approval_card(venue, row["payload"]))
-                        else:
-                            await bot.mm.reply(
-                                venue["channel_id"], venue["root_id"], row["payload"]["text"]
-                            )
-                except Exception:
-                    # One undeliverable message must not stop delivery of the others.
-                    log.exception("outbox %s could not be delivered; dropping it", row["id"])
-                await conn.execute(
-                    "UPDATE outbox SET delivered_at = now() WHERE id = %s", (row["id"],)
-                )
-        if not rows:
+        if not await deliver_once(pool, bots):
             await asyncio.sleep(0.5)
 
 
@@ -238,9 +419,10 @@ async def follow_registry(pool: Pool, bots: dict[str, Bot], fernet: Fernet, url:
     while True:
         async with pool.connection() as conn:
             cur = await conn.execute(
-                "SELECT a.id, a.status, a.published_version, a.bot_user_id, c.token_enc "
-                "FROM agents a JOIN bot_credentials c ON c.agent_id = a.id "
-                "WHERE a.bot_user_id IS NOT NULL AND a.published_version IS NOT NULL"
+                "SELECT a.id, a.status, a.published_version, a.bot_user_id, c.token_enc, "
+                "v.manifest FROM agents a JOIN bot_credentials c ON c.agent_id = a.id "
+                "JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.published_version "
+                "WHERE a.bot_user_id IS NOT NULL"
             )
             agents = await cur.fetchall()
         for agent in agents:
@@ -248,7 +430,7 @@ async def follow_registry(pool: Pool, bots: dict[str, Bot], fernet: Fernet, url:
             if bot is None:
                 token = fernet.decrypt(bytes(agent["token_enc"])).decode()
                 bot = bots[agent["id"]] = Bot(pool, agent, Mattermost(url, token))
-            bot.version = agent["published_version"]
+            bot.version, bot.manifest = agent["published_version"], agent["manifest"]
             live = agent["status"] == "published"
             if live and bot.listening is None:
                 bot.listening = asyncio.create_task(bot.listen())

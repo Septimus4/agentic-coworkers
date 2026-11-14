@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
-from coworkers import approvals, telemetry
+from coworkers import approvals, audience, skills, telemetry
 from coworkers.config import get_settings
 from coworkers.console import actions, auth, views
 from coworkers.policy import PolicyEngine
@@ -133,25 +133,40 @@ async def token(body: TokenRequest, request: Request) -> dict[str, Any]:
 
 @app.post("/mattermost/actions")
 async def mattermost_action(body: dict[str, Any], request: Request) -> dict[str, Any]:
-    """A click on an approval button, relayed by the Mattermost server.
+    """A click on a button under one of our messages, relayed by the Mattermost server.
 
-    Mattermost does not sign these requests, so the button's own signature proves the card
-    was posted by our surface, and ``user_name`` says who clicked.
+    Mattermost does not sign these requests and keeps a button's context on the server, so
+    the context's own signature proves the button was posted by our surface, and
+    ``user_name`` says who clicked.
     """
     context = body.get("context") or {}
+    secret, signature = get_settings().action_secret, str(context.get("sig", ""))
+    pool = request.app.state.pool
+    user_name, user_id = str(body.get("user_name", "")), str(body.get("user_id", ""))
+    kind = context.get("kind", "approval")
+
+    if kind == "skill":
+        run_id, skill = str(context.get("run_id", "")), str(context.get("skill", ""))
+        if not approvals.verify(secret, signature, "skill", run_id, skill):
+            raise HTTPException(403, "invalid action")
+        started = await skills.start_from_button(
+            pool, parent_run_id=UUID(run_id), skill_id=skill, user_name=user_name, user_id=user_id
+        )
+        return {"ephemeral_text": started.message}
+
+    if kind == "share":
+        run_id = str(context.get("run_id", ""))
+        if not approvals.verify(secret, signature, "share", run_id):
+            raise HTTPException(403, "invalid action")
+        shared = await audience.share(pool, UUID(run_id), user_name)
+        return {"ephemeral_text": shared.message}
+
     approval_id, choice = str(context.get("approval_id", "")), str(context.get("choice", ""))
-    signature = str(context.get("sig", ""))
-    secret = get_settings().action_secret
     if choice not in approvals.CHOICES or not approvals.verify(
-        secret, approval_id, choice, signature
+        secret, signature, approval_id, choice
     ):
         raise HTTPException(403, "invalid action")
-    outcome = await approvals.decide(
-        request.app.state.pool,
-        UUID(approval_id),
-        choice,
-        str(body.get("user_name", "")),  # type: ignore[arg-type]
-    )
+    outcome = await approvals.decide(pool, UUID(approval_id), choice, user_name)  # type: ignore[arg-type]
     if not outcome.accepted:
         return {"ephemeral_text": outcome.message}
     # Replace the card: the buttons go away and the decision stays on record in the thread.

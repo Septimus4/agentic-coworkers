@@ -22,12 +22,14 @@ CHOICES: tuple[Choice, ...] = ("approve", "approve_30d", "decline")
 STANDING_DAYS = 30
 
 
-def sign(secret: str, approval_id: str, choice: str) -> str:
-    return hmac.new(secret.encode(), f"{approval_id}:{choice}".encode(), hashlib.sha256).hexdigest()
+def sign(secret: str, *parts: str) -> str:
+    """Signature a button carries, over what it stands for (an approval and a choice, a skill
+    and the run it follows, ...). Only the surface and the API hold the key."""
+    return hmac.new(secret.encode(), ":".join(parts).encode(), hashlib.sha256).hexdigest()
 
 
-def verify(secret: str, approval_id: str, choice: str, signature: str) -> bool:
-    return bool(secret) and hmac.compare_digest(sign(secret, approval_id, choice), signature)
+def verify(secret: str, signature: str, *parts: str) -> bool:
+    return bool(secret) and hmac.compare_digest(sign(secret, *parts), signature)
 
 
 @dataclass(frozen=True)

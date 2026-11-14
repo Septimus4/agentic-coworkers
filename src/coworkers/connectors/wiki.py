@@ -13,10 +13,12 @@ from typing import Any
 import httpx
 from mcp.types import ToolAnnotations
 
-from coworkers.connectors.base import Connector, NoAccess, item
+from coworkers.connectors.base import Audience, Connector, NoAccess, item
 
 READ = ToolAnnotations(read_only_hint=True)
 _TAGS = re.compile(r"<[^>]+>")
+# The service account sees only the books open to all staff, so every hit is open to all.
+EVERYONE: Audience = "everyone"
 
 
 class BookStack:
@@ -47,6 +49,7 @@ class BookStack:
                 title=hit["name"],
                 url=hit["url"],
                 updated_at=hit.get("updated_at"),
+                audience=EVERYONE,
                 text=_TAGS.sub("", (hit.get("preview_html") or {}).get("content", ""))[:300],
                 page_id=hit["id"],
                 book=(hit.get("book") or {}).get("name"),
@@ -63,6 +66,7 @@ class BookStack:
             if "book_slug" in page
             else f"{self._public}/link/{page['id']}",
             updated_at=page.get("updated_at"),
+            audience=EVERYONE,
             text=text[:8000],
         )
 

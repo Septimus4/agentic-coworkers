@@ -6,6 +6,7 @@ for a token per call; without one there is nothing to call with.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -33,6 +34,24 @@ Caller = Callable[[str, str, str, Mapping[str, Any]], Awaitable[tuple[str, bool]
 class Result:
     text: str
     is_error: bool = False
+    restricted: bool = False
+    """Not every employee may see this, so the answer must not be posted to a room."""
+
+
+_OPEN = re.compile(r'"audience"\s*:\s*"everyone"')
+_RESTRICTED = re.compile(r'"audience"\s*:\s*"restricted"')
+
+
+def is_restricted(text: str, is_error: bool) -> bool:
+    """Whether a result holds something not every employee may see. Fails closed.
+
+    Connectors mark each item ``everyone`` or ``restricted``. A result with content but no
+    mark, or with a mark lost to truncation, counts as restricted. Our own error messages and
+    empty results hold nothing from a source.
+    """
+    if is_error or not text.strip():
+        return False
+    return bool(_RESTRICTED.search(text)) or not _OPEN.search(text)
 
 
 @dataclass(frozen=True)
@@ -116,7 +135,8 @@ class ActionGateway:
                 "repeated. Check the target system before trying again.",
                 is_error=True,
             )
-        return Result(row["result"]["text"], row["result"]["is_error"])
+        stored = row["result"]
+        return Result(stored["text"], stored["is_error"], stored.get("restricted", True))
 
     async def _perform(self, run_id: UUID, call: ToolCall, grant: Granted) -> Result:
         if not grant.read_only:
@@ -137,7 +157,8 @@ class ActionGateway:
                 True,
             )
 
-        result = {"text": text, "is_error": is_error}
+        restricted = is_restricted(text, is_error)
+        result = {"text": text, "is_error": is_error, "restricted": restricted}
         async with self._pool.connection() as conn, conn.transaction():
             await conn.execute(
                 "INSERT INTO actions (run_id, call_id, action, decision_id, result) "
@@ -154,6 +175,7 @@ class ActionGateway:
                     "action": call.name,
                     "args_sha256": args_hash(call.arguments),
                     "is_error": is_error,
+                    "restricted": restricted,
                 },
             )
-        return Result(text, is_error)
+        return Result(text, is_error, restricted)

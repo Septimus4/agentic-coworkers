@@ -9,6 +9,7 @@ A run waiting for a human is ``waiting_approval`` and holds no worker.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -31,14 +32,19 @@ async def enqueue(
     input: Mapping[str, Any],
     actor_chain: Sequence[str] = (),
     trace_context: Mapping[str, str] | None = None,
+    answered: bool = False,
 ) -> UUID | None:
-    """Create a queued run. Returns None if this event was already accepted."""
+    """Create a queued run. Returns None if this event was already accepted.
+
+    ``answered`` records a request the surface handled itself (a menu of skills): it is stored
+    as a finished run, so buttons can refer to it, and no worker picks it up.
+    """
     async with pool.connection() as conn:
         cur = await conn.execute(
             """
             INSERT INTO runs (agent_id, agent_version, event_key, principal, actor_chain,
-                              venue, input, trace_context)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                              venue, input, trace_context, state, finished_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (event_key) DO NOTHING
             RETURNING id
             """,
@@ -51,6 +57,8 @@ async def enqueue(
                 Jsonb(dict(venue)),
                 Jsonb(dict(input)),
                 Jsonb(dict(trace_context or {})),
+                "done" if answered else "queued",
+                datetime.now(UTC) if answered else None,
             ),
         )
         row = await cur.fetchone()

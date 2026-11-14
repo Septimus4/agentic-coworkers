@@ -6,12 +6,15 @@ so Redmine applies the permissions of the person the agent acts for.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
 from mcp.types import ToolAnnotations
 
 from coworkers.connectors.base import Connector, NoAccess, item
+
+PROJECTS_TTL_SECONDS = 300
 
 READ = ToolAnnotations(read_only_hint=True)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False)
@@ -29,6 +32,7 @@ class Redmine:
         self._public = (public_url or base_url).rstrip("/")
         self._http = client or httpx.AsyncClient(base_url=base_url, timeout=20)
         self._key = api_key
+        self._open_projects: tuple[float, frozenset[int]] = (0.0, frozenset())
 
     async def _request(self, user: str, method: str, path: str, **kw: Any) -> Any:
         headers = {"X-Redmine-API-Key": self._key, "X-Redmine-Switch-User": user}
@@ -38,11 +42,26 @@ class Redmine:
         response.raise_for_status()
         return response.json() if response.content else {}
 
-    def _issue(self, issue: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
+    async def _public_projects(self) -> frozenset[int]:
+        """Projects every employee can read. Asked as the connector itself, cached briefly."""
+        at, known = self._open_projects
+        if time.monotonic() - at > PROJECTS_TTL_SECONDS or not at:
+            response = await self._http.get(
+                "/projects.json", params={"limit": 100}, headers={"X-Redmine-API-Key": self._key}
+            )
+            response.raise_for_status()
+            known = frozenset(p["id"] for p in response.json()["projects"] if p["is_public"])
+            self._open_projects = (time.monotonic(), known)
+        return known
+
+    def _issue(
+        self, issue: dict[str, Any], open_projects: frozenset[int], *, full: bool = False
+    ) -> dict[str, Any]:
         return item(
             title=f"#{issue['id']} {issue['subject']}",
             url=f"{self._public}/issues/{issue['id']}",
             updated_at=issue.get("updated_on"),
+            audience="everyone" if issue["project"]["id"] in open_projects else "restricted",
             text=(issue.get("description") or "")[: 4000 if full else 300],
             project=issue["project"]["name"],
             status=issue["status"]["name"],
@@ -54,13 +73,14 @@ class Redmine:
         if project:
             params["project_id"] = project
         data = await self._request(user, "GET", "/issues.json", params=params)
-        return [self._issue(i) for i in data["issues"]]
+        open_projects = await self._public_projects()
+        return [self._issue(i, open_projects) for i in data["issues"]]
 
     async def read(self, user: str, issue_id: int) -> dict:
         data = await self._request(
             user, "GET", f"/issues/{issue_id}.json", params={"include": "journals"}
         )
-        out = self._issue(data["issue"], full=True)
+        out = self._issue(data["issue"], await self._public_projects(), full=True)
         out["comments"] = [
             {"by": j["user"]["name"], "at": j["created_on"], "text": j["notes"]}
             for j in data["issue"].get("journals", [])
@@ -71,7 +91,7 @@ class Redmine:
     async def create(self, user: str, project: str, subject: str, description: str) -> dict:
         body = {"issue": {"project_id": project, "subject": subject, "description": description}}
         data = await self._request(user, "POST", "/issues.json", json=body)
-        return self._issue(data["issue"])
+        return self._issue(data["issue"], await self._public_projects())
 
     async def comment(self, user: str, issue_id: int, note: str) -> dict:
         await self._request(

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -106,6 +106,29 @@ class Connector:
         )
 
 
-def item(*, title: str, url: str, updated_at: str | None, text: str = "", **extra: Any) -> dict:
-    """A result the agent can cite: where it is and when it last changed."""
-    return {"title": title, "url": url, "updated_at": updated_at, "text": text, **extra}
+Audience = Literal["everyone", "restricted"]
+
+
+def item(
+    *,
+    title: str,
+    url: str,
+    updated_at: str | None,
+    audience: Audience,
+    text: str = "",
+    **extra: Any,
+) -> dict:
+    """A result the agent can cite: where it is, when it last changed, and who may see it.
+
+    ``audience`` is ``everyone`` only if every employee can open the item in the source
+    system. Anything else is ``restricted``: the platform then keeps the answer between the
+    agent and the person who asked, instead of posting it to a room.
+    """
+    return {
+        "title": title,
+        "url": url,
+        "updated_at": updated_at,
+        "audience": audience,
+        "text": text,
+        **extra,
+    }

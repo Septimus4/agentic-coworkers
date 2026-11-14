@@ -12,10 +12,15 @@ from typing import Any
 import httpx
 from mcp.types import ToolAnnotations
 
-from coworkers.connectors.base import Connector, NoAccess, item
+from coworkers.connectors.base import Audience, Connector, NoAccess, item
 
 READ = ToolAnnotations(read_only_hint=True)
 ORG = "foo"
+
+
+def _audience(repo: dict[str, Any]) -> Audience:
+    """A private or internal repository is open to its members only, not to every employee."""
+    return "restricted" if repo.get("private") or repo.get("internal") else "everyone"
 
 
 class Gitea:
@@ -40,12 +45,14 @@ class Gitea:
         return response.json()
 
     async def _file(self, user: str, repo: str, path: str) -> dict[str, Any]:
+        about = await self._get(user, f"/repos/{ORG}/{repo}")
         data = await self._get(user, f"/repos/{ORG}/{repo}/contents/{path}")
         commits = await self._get(user, f"/repos/{ORG}/{repo}/commits", {"path": path, "limit": 1})
         return item(
             title=f"{ORG}/{repo}:{path}",
             url=data["html_url"],
             updated_at=commits[0]["commit"]["committer"]["date"] if commits else None,
+            audience=_audience(about),
             text=base64.b64decode(data["content"]).decode(errors="replace")[:6000],
         )
 
@@ -65,6 +72,7 @@ class Gitea:
                 title=r["full_name"],
                 url=r["html_url"],
                 updated_at=r["updated_at"],
+                audience=_audience(r),
                 text=r.get("description") or "",
             )
             for r in data["data"]

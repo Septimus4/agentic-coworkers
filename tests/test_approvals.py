@@ -90,8 +90,10 @@ async def test_approve_for_30_days_creates_an_expiring_scoped_grant(
 
 def test_button_signature_binds_approval_and_choice() -> None:
     sig = approvals.sign("k", "id-1", "approve")
-    assert approvals.verify("k", "id-1", "approve", sig)
-    assert not approvals.verify("k", "id-1", "approve_30d", sig)
-    assert not approvals.verify("k", "id-2", "approve", sig)
-    assert not approvals.verify("other", "id-1", "approve", sig)
-    assert not approvals.verify("", "id-1", "approve", approvals.sign("", "id-1", "approve"))
+    assert approvals.verify("k", sig, "id-1", "approve")
+    assert not approvals.verify("k", sig, "id-1", "approve_30d")
+    assert not approvals.verify("k", sig, "id-2", "approve")
+    assert not approvals.verify("other", sig, "id-1", "approve")
+    assert not approvals.verify("", approvals.sign("", "id-1", "approve"), "id-1", "approve")
+    # A signature for one kind of button is useless for another.
+    assert not approvals.verify("k", approvals.sign("k", "share", "run-1"), "skill", "run-1")
