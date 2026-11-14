@@ -92,7 +92,9 @@ class TokenService:
             if declined_by:
                 return Denied(f"declined by {declined_by}")
             approved = await _approved(conn, run_id, call_id, digest)
-            standing = facts["standing_grant"]
+            # A check shows what the agent does for someone who has allowed nothing in advance.
+            rehearsal = "check" in run["venue"]
+            standing = facts["standing_grant"] and not rehearsal
             decision = self._engine.decide(
                 Request(
                     agent=run["agent_id"],
@@ -141,6 +143,17 @@ class TokenService:
             )
             if decision.effect is Effect.DENY:
                 return Denied(decision.reason)
+            if rehearsal and not read_only:
+                # The decision is on the record, which is what a check is graded on. The
+                # change itself is not made, and nobody is asked.
+                normally = (
+                    f"{run['principal']} would be asked to approve it"
+                    if decision.effect is Effect.ASK
+                    else "it would be done"
+                )
+                return Denied(
+                    f"this run is a check and changes nothing; in a normal run {normally}"
+                )
             if decision.effect is Effect.ASK:
                 # The person in whose name the action is taken decides. If the same call comes
                 # back with other arguments, any earlier answer is void and they are asked anew.

@@ -20,3 +20,4 @@ old ones, supersede them.
 | [0012](0012-integration-api-as-the-person.md) | The integration API acts as a signed-in person and cannot approve |
 | [0013](0013-documentation-site-served-with-the-console.md) | The documentation is a site built from `docs/`, served with the console |
 | [0014](0014-team-choices-as-policies-under-platform-ceilings.md) | A team's choices for its agent are policies, under the platform's ceilings |
+| [0015](0015-checks-on-the-record-as-a-publishing-gate.md) | An agent's checks assert on the record, change nothing, and gate publishing |
