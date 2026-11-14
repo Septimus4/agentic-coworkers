@@ -150,8 +150,8 @@ deployment. The residual risks are listed in [THREAT_MODEL.md](THREAT_MODEL.md).
 **Not verified.** The final review read the token service, the action gateway, the loop, the
 queue, the worker, delivery and the console's change handlers. It did not read the
 connectors, the mesh, skills, the provisioner or the console's pages in full. Test coverage
-was not measured. The quality suite (16 of 16 on two models) and the load benchmark were run
-before the last day's changes to policy, prompt wording and the per-agent cap, and not again.
+was not measured. The quality suite (16 of 16 on two models) was run before the last changes to
+policy and prompt wording, and not again. The load benchmark was re-run and is unchanged.
 
 ## What I would do differently if I started again
 
