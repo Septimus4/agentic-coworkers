@@ -13,6 +13,7 @@ import logging
 import re
 from typing import Any
 
+import psycopg
 import websockets
 from cryptography.fernet import Fernet
 
@@ -31,6 +32,7 @@ RESTRICTED_REPLY = (
     "channels out of AI tools. Nothing from this message was stored or sent to a model. "
     "Ask me in a direct message or an open channel instead."
 )
+SLOW_DOWN = "That is a lot of questions in one minute. Give me a moment, then ask again."
 THREAD_CONTEXT = 12
 MAX_OFFERED = 3
 
@@ -238,6 +240,12 @@ class Bot:
                 )
             return None
 
+        principal = await self.username(user_id)
+        limit = get_settings().runs_per_person_per_minute
+        if await queue.started_recently(self.pool, principal) >= limit:
+            await self.mm.reply(post["channel_id"], root_id, SLOW_DOWN)
+            return None
+
         venue = {
             "surface": "mattermost",
             "channel_id": post["channel_id"],
@@ -256,7 +264,7 @@ class Bot:
             agent_id=self.agent_id,
             agent_version=self.version,
             event_key=event_key,
-            principal=await self.username(user_id),
+            principal=principal,
             venue=venue,
             input={
                 "text": "" if menu else text,
@@ -421,13 +429,60 @@ async def deliver(pool: Pool, bots: dict[str, Bot]) -> None:
             await asyncio.sleep(0.5)
 
 
-async def follow_registry(pool: Pool, bots: dict[str, Bot], fernet: Fernet, url: str) -> None:
+class Listeners:
+    """Which bots this replica listens for, when several replicas of the surface run.
+
+    Each bot's connection to chat belongs to whoever holds a Postgres session lock named
+    after it. The locks live on one connection of their own: when a replica dies, they go
+    with it and another replica starts listening within seconds. Delivery needs no such
+    care; every replica delivers from the same outbox.
+    """
+
+    def __init__(self, database_url: str) -> None:
+        self._url = database_url
+        self._conn: psycopg.AsyncConnection[Any] | None = None
+
+    async def holding(self) -> bool:
+        """False once the locks are gone (the connection broke): stop listening, then retake."""
+        if self._conn is None:
+            return False
+        try:
+            await self._conn.execute("SELECT 1")
+        except psycopg.Error:
+            self._conn = None
+            return False
+        return True
+
+    async def take(self, agent_id: str) -> bool:
+        if self._conn is None:
+            self._conn = await psycopg.AsyncConnection.connect(self._url, autocommit=True)
+        cur = await self._conn.execute(
+            "SELECT pg_try_advisory_lock(hashtext(%s))", (f"bot:{agent_id}",)
+        )
+        row = await cur.fetchone()
+        return bool(row and row[0])
+
+    async def release(self, agent_id: str) -> None:
+        if self._conn is not None:
+            await self._conn.execute(
+                "SELECT pg_advisory_unlock(hashtext(%s))", (f"bot:{agent_id}",)
+            )
+
+
+async def follow_registry(
+    pool: Pool, bots: dict[str, Bot], fernet: Fernet, url: str, listeners: Listeners
+) -> None:
     """Keep the set of bots in step with the registry, with no restart.
 
     A newly published agent starts listening within seconds; a suspended one stops listening
     at once (the kill switch) but can still deliver what its finished runs produced.
     """
     while True:
+        if not await listeners.holding():
+            for bot in bots.values():
+                if bot.listening is not None:
+                    bot.listening.cancel()
+                    bot.listening = None
         async with pool.connection() as conn:
             cur = await conn.execute(
                 "SELECT a.id, a.status, a.published_version, a.bot_user_id, c.token_enc, "
@@ -443,12 +498,13 @@ async def follow_registry(pool: Pool, bots: dict[str, Bot], fernet: Fernet, url:
                 bot = bots[agent["id"]] = Bot(pool, agent, Mattermost(url, token))
             bot.version, bot.manifest = agent["published_version"], agent["manifest"]
             live = agent["status"] == "published"
-            if live and bot.listening is None:
+            if live and bot.listening is None and await listeners.take(bot.agent_id):
                 bot.listening = asyncio.create_task(bot.listen())
                 log.info("%s is listening (version %s)", bot.agent_id, bot.version)
             elif not live and bot.listening is not None:
                 bot.listening.cancel()
                 bot.listening = None
+                await listeners.release(bot.agent_id)
                 log.info("%s stopped listening: %s", bot.agent_id, agent["status"])
         await asyncio.sleep(2)
 
@@ -462,8 +518,10 @@ async def main() -> None:
     fernet = Fernet(settings.secret("secret_key").encode())
     bots: dict[str, Bot] = {}
     log.info("surface up")
+    listeners = Listeners(settings.secret("database_url"))
     await asyncio.gather(
-        deliver(pool, bots), follow_registry(pool, bots, fernet, settings.mattermost_url)
+        deliver(pool, bots),
+        follow_registry(pool, bots, fernet, settings.mattermost_url, listeners),
     )
 
 

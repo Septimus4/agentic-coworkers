@@ -66,8 +66,13 @@ async def enqueue(
         return row["id"] if row else None
 
 
-async def claim(pool: Pool, *, worker: str, lease_seconds: int) -> DictRow | None:
+async def claim(
+    pool: Pool, *, worker: str, lease_seconds: int, per_agent: int = 1_000_000
+) -> DictRow | None:
     """Take the oldest run that is queued, or running with an expired lease.
+
+    Runs of an agent that already has ``per_agent`` in progress are passed over, so one busy
+    team's backlog cannot hold every worker. The cap is approximate under concurrent claims.
 
     ``attempts`` counts claims. A run past ``MAX_ATTEMPTS`` keeps killing its worker; the
     caller ends it with an apology instead of running it again."""
@@ -78,15 +83,17 @@ async def claim(pool: Pool, *, worker: str, lease_seconds: int) -> DictRow | Non
                             started_at = COALESCE(started_at, now()),
                             locked_until = now() + make_interval(secs => %s)
             WHERE id = (
-                SELECT id FROM runs
-                WHERE state = 'queued' OR (state = 'running' AND locked_until < now())
-                ORDER BY created_at
+                SELECT r.id FROM runs r
+                WHERE (r.state = 'queued' OR (r.state = 'running' AND r.locked_until < now()))
+                  AND (SELECT count(*) FROM runs busy WHERE busy.agent_id = r.agent_id
+                       AND busy.state = 'running' AND busy.locked_until >= now()) < %s
+                ORDER BY r.created_at
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
             )
             RETURNING *
             """,
-            (worker, lease_seconds),
+            (worker, lease_seconds, per_agent),
         )
         return await cur.fetchone()
 
@@ -166,14 +173,34 @@ async def resume(conn: AsyncConnection[DictRow], run_id: UUID) -> bool:
 
 
 async def save_steps(pool: Pool, run_id: UUID, messages: Sequence[Mapping[str, Any]]) -> None:
-    """Persist the conversation so the run can resume on any worker."""
+    """Persist the conversation so the run can resume on any worker.
+
+    A conversation only grows, and this is called after every turn, so only the messages
+    that are not stored yet are written."""
     async with pool.connection() as conn, conn.transaction():
-        await conn.execute("DELETE FROM run_steps WHERE run_id = %s", (run_id,))
+        cur = await conn.execute("SELECT count(*) AS n FROM run_steps WHERE run_id = %s", (run_id,))
+        row = await cur.fetchone()
+        stored = row["n"] if row else 0
         async with conn.cursor() as cur:
             await cur.executemany(
-                "INSERT INTO run_steps (run_id, seq, message) VALUES (%s, %s, %s)",
-                [(run_id, i, Jsonb(dict(m))) for i, m in enumerate(messages)],
+                "INSERT INTO run_steps (run_id, seq, message) VALUES (%s, %s, %s) "
+                "ON CONFLICT (run_id, seq) DO NOTHING",
+                [(run_id, i, Jsonb(dict(m))) for i, m in enumerate(messages) if i >= stored],
             )
+
+
+async def started_recently(pool: Pool, principal: str, *, seconds: int = 60) -> int:
+    """How many runs this person started in the last ``seconds`` (not counting the runs of
+    agents consulted on their behalf). Surfaces use it to turn a flood away at the door."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT count(*) AS n FROM runs WHERE principal = %s "
+            "AND created_at > now() - make_interval(secs => %s) "
+            "AND venue->>'surface' IS DISTINCT FROM 'agent'",
+            (principal, seconds),
+        )
+        row = await cur.fetchone()
+        return row["n"] if row else 0
 
 
 async def load_steps(pool: Pool, run_id: UUID) -> list[dict[str, Any]]:

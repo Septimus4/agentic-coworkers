@@ -1,5 +1,6 @@
 """Rule 1, second half: an agent never says more than the room may hear."""
 
+import asyncio
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -21,7 +22,7 @@ from coworkers.policy import PolicyEngine
 from coworkers.store import queue
 from coworkers.store.db import Pool
 from coworkers.sts import TokenIssuer, TokenService
-from coworkers.surface.__main__ import Bot, deliver_once
+from coworkers.surface.__main__ import SLOW_DOWN, Bot, Listeners, deliver_once
 
 OPEN = '{\n  "title": "VPN how-to",\n  "audience": "everyone",\n  "text": "..."\n}'
 PRIVATE = '{\n  "title": "foo/billing:CODEOWNERS",\n  "audience": "restricted",\n  "text": "..."\n}'
@@ -472,3 +473,47 @@ async def test_a_message_that_cannot_be_posted_is_tried_again_not_dropped(
     assert await deliver_once(pool, {"eng-oncall": bot}) == 1
     assert len(posted(bot)) == 1
     assert await deliver_once(pool, {"eng-oncall": bot}) == 0
+
+
+async def test_a_flood_from_one_person_in_chat_is_turned_away_at_the_door(
+    pool: Pool, bot: Bot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "runs_per_person_per_minute", 1)
+
+    async def mention(post_id: str) -> None:
+        post = {
+            "id": post_id,
+            "channel_id": "eng-all-id",
+            "user_id": "lee-id",
+            "message": "who owns x?",
+        }
+        event = {"post": json.dumps(post), "mentions": '["bot-id"]', "channel_type": "O"}
+        await bot.on_post({**event, "channel_name": "eng-all"})
+
+    await mention("p1")
+    await mention("p2")
+    assert [p["message"] for p in posted(bot)] == [SLOW_DOWN]
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT count(*) AS n FROM runs WHERE principal = 'lee.kowalski'")
+        assert await cur.fetchone() == {"n": 1}  # the second message started nothing
+
+
+async def test_two_replicas_of_the_surface_never_listen_for_the_same_bot(pool: Pool) -> None:
+    """Otherwise every message in chat would be handled twice. When one replica goes, the
+    other takes its bots over."""
+    url = get_settings().secret("database_url").rsplit("/", 1)[0] + "/coworkers_test"
+    first, second = Listeners(url), Listeners(url)
+    assert await first.take("eng-oncall")
+    assert not await second.take("eng-oncall")
+    assert await second.take("deal-desk")  # replicas share the bots between them
+
+    assert first._conn is not None
+    await first._conn.close()  # the first replica dies; its locks go with its connection
+    assert not await first.holding()
+    # Postgres frees a session's locks when its backend exits, a moment after the client left.
+    async with asyncio.timeout(5):
+        while not await second.take("eng-oncall"):
+            await asyncio.sleep(0.05)
+    assert await second.holding()
+    assert second._conn is not None
+    await second._conn.close()

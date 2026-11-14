@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     run_lease_seconds: int = 60
     run_max_steps: int = 12
     worker_concurrency: int = 4  # runs one worker process works on at a time
+    # Sharing capacity between hundreds of teams: no agent holds more than this many workers
+    # at once, and no person starts more than this many runs a minute.
+    agent_max_running: int = 8
+    runs_per_person_per_minute: int = 30
 
     def secret(self, name: str) -> str:
         """A secret this process cannot work without. Missing is an error, never a default."""

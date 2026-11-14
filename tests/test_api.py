@@ -13,6 +13,7 @@ from joserfc.jwk import ECKey
 from psycopg.types.json import Jsonb
 
 from coworkers.api import v1
+from coworkers.config import get_settings
 from coworkers.store import queue
 from coworkers.store.db import Pool
 
@@ -190,6 +191,18 @@ async def test_a_waiting_approval_is_shown_but_cannot_be_decided_here(
         if method != "get"
     }
     assert changing == {("post", "/agents/{agent_id}/runs")}
+
+
+async def test_a_flood_from_one_person_is_turned_away_without_touching_others(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "runs_per_person_per_minute", 2)
+
+    def ask(user: str) -> Any:
+        return api.post("/agents/eng-oncall/runs", json={"question": "hi"}, headers=as_(user))
+
+    assert [(await ask("lee.kowalski")).status_code for _ in range(3)] == [202, 202, 429]
+    assert (await ask("ada")).status_code == 202
 
 
 def test_the_published_description_is_up_to_date() -> None:

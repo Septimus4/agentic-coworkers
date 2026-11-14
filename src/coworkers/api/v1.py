@@ -185,7 +185,10 @@ async def agents(request: Request, user: Caller) -> list[Agent]:
     "/agents/{agent_id}/runs",
     status_code=202,
     summary="Ask an agent",
-    responses={404: {"description": "No such agent, or it is not live."}},
+    responses={
+        404: {"description": "No such agent, or it is not live."},
+        429: {"description": "Too many questions from this person in the last minute."},
+    },
 )
 async def ask(
     request: Request,
@@ -207,6 +210,8 @@ async def ask(
         agent = await cur.fetchone()
     if agent is None:
         raise HTTPException(404, "No such agent, or it is not live.")
+    if await queue.started_recently(pool, user) >= get_settings().runs_per_person_per_minute:
+        raise HTTPException(429, "Too many questions in the last minute.", {"Retry-After": "60"})
     event_key = f"api:{user}:{idempotency_key or uuid4()}"
     with telemetry.tracer.start_as_current_span(
         "api.ask", attributes={"gen_ai.agent.name": agent_id, "coworkers.surface": "api"}

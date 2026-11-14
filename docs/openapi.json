@@ -98,6 +98,9 @@
           "404": {
             "description": "No such agent, or it is not live."
           },
+          "429": {
+            "description": "Too many questions from this person in the last minute."
+          },
           "422": {
             "description": "Validation Error",
             "content": {

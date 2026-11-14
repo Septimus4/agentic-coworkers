@@ -21,6 +21,10 @@ x-common-env: &common-env
   # ENVIRONMENT=production the platform refuses to start on the default.
   DATABASE_URL: postgresql://coworkers:${PLATFORM_DB_PASSWORD:-coworkers}@platform-db:5432/coworkers
   ENVIRONMENT: ${ENVIRONMENT:-development}
+  # Passed through when set in .env or the shell; the defaults are in config.py.
+  MODEL_ALIASES:
+  AGENT_MAX_RUNNING:
+  RUNS_PER_PERSON_PER_MINUTE:
   STS_ISSUER: http://api:8000/sts
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel:4318
 

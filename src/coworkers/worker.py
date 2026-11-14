@@ -262,7 +262,12 @@ async def _work(
     stop: asyncio.Event,
 ) -> None:
     while not stop.is_set():
-        run = await queue.claim(pool, worker=WORKER, lease_seconds=settings.run_lease_seconds)
+        run = await queue.claim(
+            pool,
+            worker=WORKER,
+            lease_seconds=settings.run_lease_seconds,
+            per_agent=settings.agent_max_running,
+        )
         if run is None:
             await asyncio.sleep(0.5)
             continue

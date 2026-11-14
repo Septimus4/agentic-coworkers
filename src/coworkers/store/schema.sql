@@ -180,3 +180,11 @@ DO $$ BEGIN
 END $$;
 -- The runs of one request, across agents.
 CREATE INDEX IF NOT EXISTS runs_parent ON runs ((venue->>'parent_run'));
+
+-- For the queries that run on every claim, every console page and every intake.
+CREATE INDEX IF NOT EXISTS runs_running ON runs (agent_id) WHERE state = 'running';
+CREATE INDEX IF NOT EXISTS runs_by_person ON runs (principal, created_at DESC);
+CREATE INDEX IF NOT EXISTS runs_by_agent ON runs (agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_by_run ON audit_events (run_id);
+CREATE INDEX IF NOT EXISTS outbox_by_run ON outbox (run_id);
+CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (approver) WHERE decision IS NULL;
