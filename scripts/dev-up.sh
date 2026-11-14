@@ -25,6 +25,7 @@ PORT=9103 CONNECTOR_AUDIENCE=http://localhost:9103/mcp BOOKSTACK_URL=http://loca
 until curl -fsS localhost:8000/healthz > /dev/null 2>&1; do sleep 1; done
 uv run python -m coworkers.sync
 
+start provisioner uv run python -m coworkers.provision
 start surface uv run python -m coworkers.surface
 start worker uv run python -m coworkers.worker
 echo "up. Logs: .run/*.log   Stop: scripts/dev-down.sh"

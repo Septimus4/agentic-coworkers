@@ -40,6 +40,7 @@ class Bot:
         self.version: int = agent["published_version"]
         self.user_id: str = agent["bot_user_id"]
         self.mm = client
+        self.listening: asyncio.Task[None] | None = None
         self._users: dict[str, str] = {}
 
     async def listen(self) -> None:
@@ -197,6 +198,7 @@ async def deliver(pool: Pool, bots: dict[str, Bot]) -> None:
             cur = await conn.execute(
                 "SELECT o.id, o.kind, o.payload, r.agent_id, r.venue, r.trace_context "
                 "FROM outbox o JOIN runs r ON r.id = o.run_id WHERE o.delivered_at IS NULL "
+                "AND r.venue->>'surface' = 'mattermost' "
                 "ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 10"
             )
             rows = await cur.fetchall()
@@ -227,6 +229,37 @@ async def deliver(pool: Pool, bots: dict[str, Bot]) -> None:
             await asyncio.sleep(0.5)
 
 
+async def follow_registry(pool: Pool, bots: dict[str, Bot], fernet: Fernet, url: str) -> None:
+    """Keep the set of bots in step with the registry, with no restart.
+
+    A newly published agent starts listening within seconds; a suspended one stops listening
+    at once (the kill switch) but can still deliver what its finished runs produced.
+    """
+    while True:
+        async with pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT a.id, a.status, a.published_version, a.bot_user_id, c.token_enc "
+                "FROM agents a JOIN bot_credentials c ON c.agent_id = a.id "
+                "WHERE a.bot_user_id IS NOT NULL AND a.published_version IS NOT NULL"
+            )
+            agents = await cur.fetchall()
+        for agent in agents:
+            bot = bots.get(agent["id"])
+            if bot is None:
+                token = fernet.decrypt(bytes(agent["token_enc"])).decode()
+                bot = bots[agent["id"]] = Bot(pool, agent, Mattermost(url, token))
+            bot.version = agent["published_version"]
+            live = agent["status"] == "published"
+            if live and bot.listening is None:
+                bot.listening = asyncio.create_task(bot.listen())
+                log.info("%s is listening (version %s)", bot.agent_id, bot.version)
+            elif not live and bot.listening is not None:
+                bot.listening.cancel()
+                bot.listening = None
+                log.info("%s stopped listening: %s", bot.agent_id, agent["status"])
+        await asyncio.sleep(2)
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     telemetry.setup("surface")
@@ -234,22 +267,11 @@ async def main() -> None:
     pool = await open_pool(settings.database_url)
     await apply_schema(pool)
     fernet = Fernet(settings.secret_key.encode())
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT a.id, a.published_version, a.bot_user_id, c.token_enc FROM agents a "
-            "JOIN bot_credentials c ON c.agent_id = a.id WHERE a.status = 'published'"
-        )
-        agents = await cur.fetchall()
-    bots = {
-        a["id"]: Bot(
-            pool,
-            a,
-            Mattermost(settings.mattermost_url, fernet.decrypt(bytes(a["token_enc"])).decode()),
-        )
-        for a in agents
-    }
-    log.info("surface up with %d agent(s): %s", len(bots), ", ".join(bots))
-    await asyncio.gather(deliver(pool, bots), *(bot.listen() for bot in bots.values()))
+    bots: dict[str, Bot] = {}
+    log.info("surface up")
+    await asyncio.gather(
+        deliver(pool, bots), follow_registry(pool, bots, fernet, settings.mattermost_url)
+    )
 
 
 if __name__ == "__main__":
