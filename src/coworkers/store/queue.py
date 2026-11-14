@@ -71,6 +71,7 @@ async def claim(pool: Pool, *, worker: str, lease_seconds: int) -> DictRow | Non
         cur = await conn.execute(
             """
             UPDATE runs SET state = 'running', locked_by = %s, attempts = attempts + 1,
+                            started_at = COALESCE(started_at, now()),
                             locked_until = now() + make_interval(secs => %s)
             WHERE id = (
                 SELECT id FROM runs
@@ -116,13 +117,27 @@ async def finish(
         )
 
 
-async def suspend(pool: Pool, run_id: UUID, *, worker: str) -> None:
-    """Park the run until a human decides. The worker is free immediately."""
-    async with pool.connection() as conn:
+async def suspend(pool: Pool, run_id: UUID, *, worker: str, on_agent: bool = False) -> None:
+    """Park the run until a human decides, or (``on_agent``) until the agents it consulted
+    have answered. The worker is free immediately."""
+    async with pool.connection() as conn, conn.transaction():
+        if not on_agent:
+            await conn.execute(
+                "UPDATE runs SET state = 'waiting_approval', locked_by = NULL, "
+                "locked_until = NULL WHERE id = %s AND locked_by = %s",
+                (run_id, worker),
+            )
+            return
+        # A consulted agent may finish at this very moment. Both sides lock this row first,
+        # so either we see its answer here and go straight back on the queue, or it sees us
+        # waiting and puts us back.
+        await conn.execute("SELECT 1 FROM runs WHERE id = %s FOR UPDATE", (run_id,))
         await conn.execute(
-            "UPDATE runs SET state = 'waiting_approval', locked_by = NULL, locked_until = NULL "
+            "UPDATE runs SET state = CASE WHEN EXISTS (SELECT 1 FROM runs c "
+            "WHERE c.venue->>'parent_run' = %s AND c.state NOT IN ('done', 'failed')) "
+            "THEN 'waiting_agent' ELSE 'queued' END, locked_by = NULL, locked_until = NULL "
             "WHERE id = %s AND locked_by = %s",
-            (run_id, worker),
+            (str(run_id), run_id, worker),
         )
 
 

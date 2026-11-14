@@ -8,6 +8,7 @@ from uuid import UUID
 
 import httpx
 
+from coworkers.mesh import Delegated
 from coworkers.sts.service import Denied, Grant, Granted, NeedsApproval
 from coworkers.telemetry import carrier
 
@@ -38,4 +39,6 @@ class HttpTokenClient:
             return Granted(**body)
         if kind == "needs_approval":
             return NeedsApproval(**body)
+        if kind == "delegated":
+            return Delegated(**body)
         return Denied(**body)

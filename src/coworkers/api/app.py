@@ -19,9 +19,10 @@ from starlette.middleware.sessions import SessionMiddleware
 from coworkers import approvals, audience, skills, telemetry
 from coworkers.config import get_settings
 from coworkers.console import actions, auth, views
+from coworkers.mesh import Delegated
 from coworkers.policy import PolicyEngine
 from coworkers.store.db import apply_schema, open_pool
-from coworkers.sts import Granted, NeedsApproval, TokenIssuer, TokenService
+from coworkers.sts import Denied, Granted, NeedsApproval, TokenIssuer, TokenService
 
 
 @asynccontextmanager
@@ -99,6 +100,14 @@ def service_caller(authorization: str = Header(default="")) -> None:
         raise HTTPException(401, "invalid service credential")
 
 
+_KINDS: dict[type, str] = {
+    Granted: "granted",
+    NeedsApproval: "needs_approval",
+    Delegated: "delegated",
+    Denied: "denied",
+}
+
+
 class TokenRequest(BaseModel):
     run_id: UUID
     call_id: str
@@ -121,13 +130,7 @@ async def token(body: TokenRequest, request: Request) -> dict[str, Any]:
     grant = await request.app.state.tokens.request(
         body.run_id, body.call_id, body.action, body.arguments
     )
-    kind = (
-        "granted"
-        if isinstance(grant, Granted)
-        else "needs_approval"
-        if isinstance(grant, NeedsApproval)
-        else "denied"
-    )
+    kind = _KINDS[type(grant)]
     return {"kind": kind, **asdict(grant)}
 
 

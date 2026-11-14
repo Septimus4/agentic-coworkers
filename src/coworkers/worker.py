@@ -19,7 +19,7 @@ from typing import Any
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
-from coworkers import telemetry
+from coworkers import mesh, telemetry
 from coworkers.agent.gateway import ActionGateway, Pending
 from coworkers.agent.loop import run_loop
 from coworkers.agent.prompt import system_prompt
@@ -34,12 +34,14 @@ from coworkers.sts.http import HttpTokenClient
 log = logging.getLogger("coworkers.worker")
 WORKER = f"{socket.gethostname()}-{os.getpid()}"
 
+DIRECTORY_LIMIT = 25  # agents listed to the model; beyond that the directory needs a search
 EXHAUSTED = "I ran out of steps before finishing. Try a narrower question."
 FAILED = "Something went wrong on my side and I could not finish. The team has the details."
 
 
-async def tools_for(pool: Pool, agent_id: str) -> list[ToolSpec]:
-    """Tools of every source the agent holds a live grant for."""
+async def tools_for(pool: Pool, run: DictRow) -> list[ToolSpec]:
+    """Tools of every source the agent holds a live grant for, plus the other agents."""
+    agent_id = run["agent_id"]
     async with pool.connection() as conn:
         cur = await conn.execute(
             "SELECT s.id, s.manifest FROM sources s WHERE EXISTS (SELECT 1 FROM grants g WHERE "
@@ -48,17 +50,59 @@ async def tools_for(pool: Pool, agent_id: str) -> list[ToolSpec]:
             (agent_id,),
         )
         sources = await cur.fetchall()
-    return [
+        cur = await conn.execute(
+            "SELECT a.id, a.home_channel, v.manifest->>'description' AS description "
+            "FROM agents a JOIN agent_versions v ON v.agent_id = a.id "
+            "AND v.version = a.published_version WHERE a.status = 'published' AND a.id <> %s "
+            "AND NOT ('agent:' || a.id = ANY(%s)) ORDER BY a.id LIMIT %s",
+            (agent_id, run["actor_chain"], DIRECTORY_LIMIT),
+        )
+        others = await cur.fetchall()
+    tools = [
         ToolSpec(f"{s['id']}.{t['name']}", t["description"], t["parameters"])
         for s in sources
         for t in s["manifest"].get("tools", [])
     ]
+    if others and len(run["actor_chain"]) < mesh.MAX_DEPTH:
+        tools.append(ask_agent_tool(others))
+    return tools
+
+
+def ask_agent_tool(others: list[DictRow]) -> ToolSpec:
+    """The directory, as a tool: who else there is to ask, and what each is for."""
+    directory = "\n".join(
+        f"- {a['id']} ({a['home_channel']}): {a['description'] or ''}" for a in others
+    )
+    return ToolSpec(
+        mesh.ASK,
+        "Consult another team's agent when the question belongs to that team. It answers for "
+        "the same person, from its own team's sources and rules. It only answers: it does not "
+        "create or change anything. Agents:\n" + directory,
+        {
+            "type": "object",
+            "properties": {
+                "agent": {"type": "string", "enum": [a["id"] for a in others]},
+                "question": {
+                    "type": "string",
+                    "description": "The full question, with the context the other agent needs.",
+                },
+            },
+            "required": ["agent", "question"],
+        },
+    )
 
 
 def first_messages(manifest: dict[str, Any], run: DictRow) -> list[Message]:
     thread = run["input"].get("thread") or []
     context = "".join(f"{m['by']}: {m['text']}\n" for m in thread)
     channel = run["venue"].get("channel_name") or "a direct message"
+    if asked_by := run["input"].get("asked_by"):
+        # Consulted by another agent: same person, and nobody is here to answer a question back.
+        user = (
+            f"The agent {asked_by} consults you on behalf of {run['principal']}. Answer from "
+            f"your sources; do not ask anything back.\n{run['input'].get('text', '')}"
+        )
+        return [Message("system", system_prompt(manifest, run["principal"])), Message("user", user)]
     user = (
         f"Earlier in this thread (#{channel}):\n{context}\n" if context else ""
     ) + f"{run['principal']} asks in #{channel}:\n{run['input'].get('text', '')}"
@@ -85,19 +129,26 @@ async def handle(
         gateway,
         run_id,
         messages,
-        await tools_for(pool, run["agent_id"]),
+        await tools_for(pool, run),
         max_steps=settings.run_max_steps,
     )
     await queue.save_steps(pool, run_id, [to_wire(m) for m in result.messages])
     usage = {"input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens}
 
     if result.status == "suspended":
-        for pending in result.pending:
+        approvals = [p for p in result.pending if isinstance(p, Pending)]
+        for pending in approvals:
             await _request_approval(pool, run_id, pending)
-        await queue.suspend(pool, run_id, worker=WORKER)
+        # Waiting for a person takes precedence; consulted agents write their answers anyway.
+        await queue.suspend(pool, run_id, worker=WORKER, on_agent=not approvals)
         return result.status
-    await _outbox(pool, run_id, "reply", result.answer if result.status == "done" else EXHAUSTED)
-    await queue.finish(pool, run_id, worker=WORKER, usage=usage)
+    answer = result.answer if result.status == "done" else EXHAUSTED
+    if run["venue"].get("parent_run"):
+        # Consulted by another agent: the answer goes to that run, not to chat.
+        await mesh.complete(pool, run, answer, ok=True, usage=usage, worker=WORKER)
+    else:
+        await _outbox(pool, run_id, "reply", answer)
+        await queue.finish(pool, run_id, worker=WORKER, usage=usage)
     return result.status
 
 
@@ -157,7 +208,20 @@ async def main() -> None:
     pool = await open_pool(settings.database_url)
     await apply_schema(pool)
     gateway = ActionGateway(pool, HttpTokenClient(settings.api_url, settings.service_secret))
-    log.info("worker %s up, model %s", WORKER, settings.model_default)
+    log.info(
+        "worker %s up, model %s, %d runs at a time",
+        WORKER,
+        settings.model_default,
+        settings.worker_concurrency,
+    )
+    # Runs spend their time waiting on the model and on source systems, so one process
+    # works on several at once.
+    await asyncio.gather(
+        *(_work(pool, settings, model, gateway) for _ in range(settings.worker_concurrency))
+    )
+
+
+async def _work(pool: Pool, settings: Settings, model: Model, gateway: ActionGateway) -> None:
     while True:
         run = await queue.claim(pool, worker=WORKER, lease_seconds=settings.run_lease_seconds)
         if run is None:
@@ -198,8 +262,11 @@ async def _traced(
             log.exception("run %s failed", run["id"])
             outcome = "failed"
             span.set_status(telemetry.trace.StatusCode.ERROR, type(exc).__name__)
-            await _outbox(pool, run["id"], "reply", FAILED)
-            await queue.finish(pool, run["id"], worker=WORKER, usage={}, error=repr(exc)[:500])
+            if run["venue"].get("parent_run"):
+                await mesh.complete(pool, run, FAILED, ok=False, usage={}, worker=WORKER)
+            else:
+                await _outbox(pool, run["id"], "reply", FAILED)
+                await queue.finish(pool, run["id"], worker=WORKER, usage={}, error=repr(exc)[:500])
         span.set_attribute("coworkers.outcome", outcome)
     telemetry.runs.add(1, {"agent": agent, "outcome": outcome})
     telemetry.run_duration.record(time.monotonic() - started, {"agent": agent, "outcome": outcome})

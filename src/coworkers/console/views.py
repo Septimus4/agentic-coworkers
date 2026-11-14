@@ -184,6 +184,7 @@ def permissions(
         manifest = source["manifest"]
         for tool in manifest.get("tools", []):
             action = f"{source['id']}.{tool['name']}"
+            writes = tool["name"] not in manifest.get("read_actions", [])
             decision = engine.decide(
                 PolicyRequest(
                     agent=agent_id,
@@ -195,6 +196,8 @@ def permissions(
                         "data_class": manifest.get("data_class", "restricted"),
                         "agent_active": True,
                         "grant_active": True,
+                        "delegated": False,
+                        "writes": writes,
                     },
                 ),
                 standing=action in standing,
@@ -206,7 +209,7 @@ def permissions(
                     "effect": decision.effect.value,
                     "policies": decision.policies,
                     "standing": action in standing,
-                    "writes": tool["name"] not in manifest.get("read_actions", []),
+                    "writes": writes,
                 }
             )
     return rows
@@ -383,6 +386,12 @@ async def run(request: Request, user: Viewer, run_id: UUID) -> Response:
             run_id,
         )
     venue = row["venue"]
+    # The other runs of the same request: who consulted this agent, and whom it consulted.
+    consulted = await fetch(
+        pool,
+        "SELECT id, agent_id, state FROM runs WHERE venue->>'parent_run' = %s ORDER BY created_at",
+        str(run_id),
+    )
     thread = None
     if venue.get("surface") == "mattermost" and venue.get("post_id"):
         thread = f"{get_settings().mattermost_public_url}/foo/pl/{venue['post_id']}"
@@ -397,6 +406,7 @@ async def run(request: Request, user: Viewer, run_id: UUID) -> Response:
         show_content=show_content,
         trace_url=trace_url(row["trace_context"]),
         thread_url=thread,
+        consulted=consulted,
     )
 
 

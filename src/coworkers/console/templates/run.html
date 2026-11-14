@@ -14,7 +14,9 @@
 </div>
 <div class="panel">
   <dl class="facts">
-    <dt>Where</dt><dd>{{ ('#' ~ run.venue.channel_name) if run.venue.channel_name else ('Console sandbox' if run.venue.sandbox else run.venue.surface) }}</dd>
+    <dt>Where</dt><dd>{{ ('#' ~ run.venue.channel_name) if run.venue.channel_name else ('Console sandbox' if run.venue.sandbox else ('Consulted by another agent' if run.venue.surface == 'agent' else run.venue.surface)) }}</dd>
+    {% if run.actor_chain %}<dt>On behalf of</dt><dd>{{ run.principal }}, consulted by {% for a in run.actor_chain %}<span class="mono">{{ a|replace('agent:', '') }}</span>{{ ', which was consulted by ' if not loop.last }}{% endfor %} · <a href="/runs/{{ run.venue.parent_run }}">the run that asked</a></dd>{% endif %}
+    {% if consulted %}<dt>Consulted</dt><dd>{% for c in consulted %}<a href="/runs/{{ c.id }}">{{ c.agent_id }}</a> {{ chip(c.state) }}{{ ' ' }}{% endfor %}</dd>{% endif %}
     <dt>Tokens</dt><dd>{{ run.usage.input_tokens or 0 }} in, {{ run.usage.output_tokens or 0 }} out</dd>
     <dt>Attempts</dt><dd>{{ run.attempts }}</dd>
     {% if run.error %}<dt>Error</dt><dd class="mono">{{ run.error }}</dd>{% endif %}
@@ -31,7 +33,7 @@
   <tr>
     <td class="small muted">{{ e.at.strftime('%H:%M:%S') }}</td>
     <td>{{ e.kind }}</td>
-    <td class="mono">{{ e.detail.action or '' }}</td>
+    <td class="mono">{{ e.detail.action or '' }}{% if e.detail.callee %} → {{ e.detail.callee }}{% endif %}</td>
     <td>
       {% if e.kind == 'decision' %}{{ chip(e.detail.effect, e.detail.effect|effect) }}
       {% elif e.kind == 'approval.decided' %}{{ chip(e.detail.decision) }} by {{ e.principal }}

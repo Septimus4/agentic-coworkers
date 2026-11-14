@@ -59,6 +59,7 @@ src/coworkers/
   approvals.py   human decisions: signed buttons, approver check, standing grants
   audience.py    the audience rule: which runs are restricted, and sharing by the asker
   skills.py      skills on an agent version; runs started from a button
+  mesh.py        agents.ask: one agent consulting another, as a parked run
   telemetry.py   tracing and metrics (OpenTelemetry); no content in spans
   worker.py      claims runs, runs the loop
   sync.py        loads the manifests under sources/ and agents/ into the registry
@@ -171,6 +172,12 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   of `eng-oncall` are delivered privately. That is the audience rule working, not a bug.
 - **`docker compose up --wait` on Foo's stack can fail on a clean machine**: Redmine restarts
   once during the seed restore. CI polls for health instead; do not "fix" Foo's compose file.
+- **Every policy request needs `delegated` and `writes` in its context** (and the mesh facts
+  for `agents.ask`). Missing keys take the safe default, which denies. If everything is
+  suddenly forbidden, a caller is not passing them.
+- **`agents.ask` has no connector and no token.** The token service starts the consulted run
+  itself; the answer arrives in the asking run's `actions` row. A consulted run has
+  `venue.surface = "agent"`, never posts to chat and cannot write.
 - **Secrets are one file per process** under `deploy/.secrets/`. When a process needs a new
   secret, add it to that process's file in `bootstrap.py` and its `env_file` in the compose
   overlay. Never give the worker `surface.env`, `actions.env` or a connector's file.

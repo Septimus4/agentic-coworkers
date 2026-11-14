@@ -18,6 +18,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
 from psycopg.types.json import Jsonb
 
+from coworkers.mesh import Delegated
 from coworkers.model import ToolCall
 from coworkers.store import audit
 from coworkers.store.db import Pool
@@ -64,11 +65,19 @@ class Pending:
 
 
 @dataclass(frozen=True)
+class Waiting:
+    """Another agent was consulted. The run is parked until it answers."""
+
+    agent: str
+    call: ToolCall
+
+
+@dataclass(frozen=True)
 class Refused:
     reason: str
 
 
-Outcome = Result | Pending | Refused
+Outcome = Result | Pending | Waiting | Refused
 
 
 async def mcp_call(
@@ -117,6 +126,8 @@ class ActionGateway:
             return Refused(grant.reason)
         if isinstance(grant, NeedsApproval):
             return Pending(grant.approval_id, grant.approver, call)
+        if isinstance(grant, Delegated):
+            return Waiting(grant.agent, call)
         return await self._perform(run_id, call, grant)
 
     async def _recorded(self, run_id: UUID, call_id: str) -> Result | None:

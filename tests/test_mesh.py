@@ -1,0 +1,317 @@
+"""The mesh: consulting another agent cannot widen access, act, loop or run away."""
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from joserfc.jwk import ECKey
+from psycopg.types.json import Jsonb
+
+from coworkers import mesh, worker
+from coworkers.agent.gateway import ActionGateway
+from coworkers.config import get_settings
+from coworkers.mesh import Delegated
+from coworkers.model import ScriptedModel, ToolCall, Turn
+from coworkers.policy import Effect, PolicyEngine, Request
+from coworkers.store import queue
+from coworkers.store.db import Pool
+from coworkers.sts import Denied, Granted, TokenIssuer, TokenService, TokenVerifier
+
+POLICIES = Path("policies")
+OK = {
+    "venue_restricted": False,
+    "data_class": "internal",
+    "agent_active": True,
+    "grant_active": True,
+    "delegated": False,
+    "writes": False,
+    "callee_active": True,
+    "delegation_depth": 0,
+    "delegation_cycle": False,
+    "delegations_used": 0,
+}
+PLAYBOOK = (
+    '{\n  "title": "Contract Playbook",\n  "audience": "everyone",\n  "text": "15%: VP Sales"\n}'
+)
+LEDGER = '{\n  "title": "foo/ledger:README",\n  "audience": "restricted",\n  "text": "internal"\n}'
+ASK_DEAL_DESK = ToolCall("ask1", "agents.ask", {"agent": "deal-desk", "question": "15% off?"})
+
+
+@pytest.fixture(scope="module")
+def engine() -> PolicyEngine:
+    return PolicyEngine.from_dir(POLICIES)
+
+
+# --- Policy ---
+
+
+@pytest.mark.parametrize(
+    ("context", "policy"),
+    [
+        ({"delegation_depth": 2}, "platform.mesh.depth"),
+        ({"delegation_cycle": True}, "platform.mesh.no-cycle"),
+        ({"delegations_used": 4}, "platform.mesh.budget"),
+        ({"callee_active": False}, "platform.mesh.callee-not-live"),
+        ({"venue_restricted": True}, "platform.floor.restricted-venue"),
+        ({"agent_active": False}, "platform.floor.agent-not-active"),
+    ],
+)
+def test_asking_an_agent_is_bounded(engine: PolicyEngine, context: dict, policy: str) -> None:
+    ask = Request(agent="foo", action="agents.ask", context={**OK, **context})
+    assert (
+        engine.decide(Request(agent="foo", action="agents.ask", context=OK)).effect is Effect.ALLOW
+    )
+    decision = engine.decide(ask)
+    assert decision.effect is Effect.DENY and policy in decision.policies
+
+
+def test_a_consulted_agent_reads_but_never_acts_whatever_anyone_approves() -> None:
+    permissive = PolicyEngine(
+        "\n".join(f.read_text() for f in POLICIES.glob("*.cedar"))
+        + '@id("team.everything")\npermit (principal, action, resource);\n'
+    )
+    consulted = {**OK, "delegated": True}
+    read = Request(agent="it-helpdesk", action="tickets.search", context=consulted)
+    write = Request(
+        agent="it-helpdesk", action="tickets.create", context={**consulted, "writes": True}
+    )
+    assert permissive.decide(read).effect is Effect.ALLOW
+    for approved, standing in ((False, False), (True, False), (False, True)):
+        decision = permissive.decide(write, approved=approved, standing=standing)
+        assert decision.effect is Effect.DENY
+        assert "platform.mesh.consulted-agents-read-only" in decision.policies
+
+
+def test_a_caller_that_forgets_the_mesh_facts_is_denied(engine: PolicyEngine) -> None:
+    bare = {k: OK[k] for k in ("venue_restricted", "data_class", "agent_active", "grant_active")}
+    assert (
+        engine.decide(Request(agent="foo", action="agents.ask", context=bare)).effect is Effect.DENY
+    )
+
+
+# --- Two agents, end to end ---
+
+
+class Systems:
+    """The connectors, faked: the wiki is open to all staff, the code source is not."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def __call__(
+        self, url: str, token: str, tool: str, arguments: Mapping[str, Any]
+    ) -> tuple[str, bool]:
+        self.calls.append(f"{url.split('/')[2]}.{tool}")
+        self.token = token
+        return (LEDGER if "code" in url else PLAYBOOK), False
+
+
+@pytest.fixture
+async def world(pool: Pool) -> tuple[TokenService, TokenIssuer, Systems]:
+    """Front door ``foo`` (no sources) and ``deal-desk`` (wiki, tickets, code)."""
+    async with pool.connection() as conn:
+        for agent, team in (
+            ("foo", "team-eng-internal-tools"),
+            ("deal-desk", "team-deal-desk-team"),
+        ):
+            await conn.execute(
+                "INSERT INTO agents (id, home_channel, sponsor, status, published_version) "
+                "VALUES (%s, %s, 'sam', 'published', 1)",
+                (agent, team),
+            )
+        for agent in ("foo", "deal-desk", "eng-oncall"):
+            manifest = {"id": agent, "home_channel": "t", "description": f"{agent} answers"}
+            await conn.execute(
+                "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
+                "VALUES (%s, 1, %s, 'sam')",
+                (agent, Jsonb(manifest)),
+            )
+        for source in ("wiki", "tickets", "code"):
+            manifest = {
+                "audience": f"http://{source}",
+                "url": f"http://{source}/mcp",
+                "data_class": "internal",
+                "read_actions": ["search", "read"],
+                "tools": [{"name": "search", "description": "Search", "parameters": {}}],
+            }
+            await conn.execute(
+                "INSERT INTO sources (id, owner, manifest) VALUES (%s, 'team-it', %s)",
+                (source, Jsonb(manifest)),
+            )
+            await conn.execute(
+                "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
+                "VALUES ('deal-desk', %s, 'sam', 'kim')",
+                (source,),
+            )
+    issuer = TokenIssuer(ECKey.generate_key("P-256", parameters={"kid": "t"}), "http://sts")
+    return TokenService(pool, PolicyEngine.from_dir(POLICIES), issuer), issuer, Systems()
+
+
+async def ask(pool: Pool, agent: str = "foo") -> UUID:
+    run_id = await queue.enqueue(
+        pool,
+        agent_id=agent,
+        agent_version=1,
+        event_key=uuid4().hex,
+        principal="lee.kowalski",
+        venue={"surface": "mattermost", "channel_name": "sales", "restricted": False},
+        input={"text": "customer wants 15% off"},
+    )
+    assert run_id is not None
+    return run_id
+
+
+async def work(pool: Pool, service: TokenService, systems: Systems, *turns: Turn) -> dict[str, Any]:
+    """One worker takes the next run and handles it with a model that says ``turns``."""
+    run = await queue.claim(pool, worker=worker.WORKER, lease_seconds=30)
+    assert run is not None
+    gateway = ActionGateway(pool, service, systems)
+    await worker.handle(pool, get_settings(), ScriptedModel(list(turns)), gateway, run)
+    return run
+
+
+async def state(pool: Pool, run_id: UUID) -> str:
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT state FROM runs WHERE id = %s", (run_id,))
+        row = await cur.fetchone()
+    assert row is not None
+    return row["state"]
+
+
+async def test_one_agent_consults_another_for_the_same_person(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    service, issuer, systems = world
+    parent = await ask(pool)
+
+    # The front door decides this is the deal desk's question, and parks.
+    run = await work(pool, service, systems, Turn(tool_calls=(ASK_DEAL_DESK,)))
+    assert run["id"] == parent and await state(pool, parent) == "waiting_agent"
+    assert [t.name for t in await worker.tools_for(pool, run)] == ["agents.ask"]
+
+    # The deal desk runs as a run of its own: for lee, with the front door on record.
+    search = ToolCall("s1", "wiki.search", {"query": "discount"})
+    child = await work(
+        pool, service, systems, Turn(tool_calls=(search,)), Turn(text="15% needs the VP Sales.")
+    )
+    assert (child["agent_id"], child["principal"]) == ("deal-desk", "lee.kowalski")
+    assert child["actor_chain"] == ["agent:foo"]
+    claims = TokenVerifier(issuer.jwks(), issuer="http://sts", audience="http://wiki").verify(
+        systems.token
+    )
+    assert (claims.subject, claims.agent) == ("lee.kowalski", "agent:deal-desk")
+    assert claims.actors == ("agent:deal-desk", "agent:foo")
+
+    # Its answer lands in the asker's ledger and wakes it; nothing went to chat for the child.
+    assert await state(pool, parent) == "queued"
+    await work(pool, service, systems, Turn(text="The deal desk says: 15% needs the VP Sales."))
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT r.agent_id, o.payload->>'text' AS text "
+            "FROM outbox o JOIN runs r ON r.id = o.run_id"
+        )
+        delivered = await cur.fetchall()
+        cur = await conn.execute(
+            "SELECT result FROM actions WHERE run_id = %s AND action = 'agents.ask'", (parent,)
+        )
+        ledger = await cur.fetchone()
+    assert delivered == [{"agent_id": "foo", "text": "The deal desk says: 15% needs the VP Sales."}]
+    assert ledger is not None and ledger["result"]["restricted"] is False
+    assert json.loads(ledger["result"]["text"])["answer"] == "15% needs the VP Sales."
+
+
+async def test_what_the_consulted_agent_read_decides_who_hears_the_askers_answer(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    service, _, systems = world
+    parent = await ask(pool)
+    await work(pool, service, systems, Turn(tool_calls=(ASK_DEAL_DESK,)))
+    code = ToolCall("s1", "code.search", {"query": "ledger"})
+    await work(pool, service, systems, Turn(tool_calls=(code,)), Turn(text="From the ledger repo."))
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            f"SELECT {mesh.RESTRICTED_RUN} AS restricted FROM runs r WHERE r.id = %s",  # noqa: S608
+            (parent,),
+        )
+        assert await cur.fetchone() == {"restricted": True}  # the front door read nothing itself
+
+
+async def test_a_consulted_agent_cannot_be_used_to_make_a_change(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    service, _, systems = world
+    await ask(pool)
+    await work(pool, service, systems, Turn(tool_calls=(ASK_DEAL_DESK,)))
+    child = await queue.claim(pool, worker="w", lease_seconds=30)
+    assert child is not None
+    create = {"project": "eng", "subject": "x", "description": "y"}
+    refused = await service.request(child["id"], "c1", "tickets.create", create)
+    assert isinstance(refused, Denied)
+    assert "platform.mesh.consulted-agents-read-only" in refused.reason
+    assert isinstance(
+        await service.request(child["id"], "c2", "wiki.search", {"query": "x"}), Granted
+    )
+    assert systems.calls == []  # and nothing reached a system for the refused call
+
+
+async def test_chains_are_short_and_cannot_loop(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    service, _, systems = world
+    await ask(pool)
+    await work(pool, service, systems, Turn(tool_calls=(ASK_DEAL_DESK,)))
+    child = await queue.claim(pool, worker="w", lease_seconds=30)
+    assert child is not None
+
+    back = await service.request(child["id"], "c1", "agents.ask", {"agent": "foo", "question": "?"})
+    assert isinstance(back, Denied) and "platform.mesh.no-cycle" in back.reason
+    itself = {"agent": "deal-desk", "question": "?"}
+    assert isinstance(await service.request(child["id"], "c2", "agents.ask", itself), Denied)
+    nobody = {"agent": "no-such-agent", "question": "?"}
+    unknown = await service.request(child["id"], "c3", "agents.ask", nobody)
+    assert isinstance(unknown, Denied) and "platform.mesh.callee-not-live" in unknown.reason
+
+    # One level deeper is allowed; from there, no further.
+    onward = {"agent": "eng-oncall", "question": "who owns ledger?"}
+    grandchild = await service.request(child["id"], "c4", "agents.ask", onward)
+    assert isinstance(grandchild, Delegated)
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE runs SET state = 'running' WHERE id = %s", (grandchild.run_id,))
+        cur = await conn.execute("SELECT * FROM runs WHERE id = %s", (grandchild.run_id,))
+        deepest = await cur.fetchone()
+    assert deepest is not None and deepest["actor_chain"] == ["agent:deal-desk", "agent:foo"]
+    assert "agents.ask" not in [t.name for t in await worker.tools_for(pool, deepest)]
+    too_deep = await service.request(UUID(grandchild.run_id), "c5", "agents.ask", itself)
+    assert isinstance(too_deep, Denied) and "platform.mesh.depth" in too_deep.reason
+
+
+async def test_asking_twice_for_the_same_call_starts_one_run(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    service, _, _ = world
+    parent = await ask(pool)
+    await queue.claim(pool, worker="w", lease_seconds=30)
+    first = await service.request(parent, "ask1", "agents.ask", dict(ASK_DEAL_DESK.arguments))
+    again = await service.request(parent, "ask1", "agents.ask", dict(ASK_DEAL_DESK.arguments))
+    assert isinstance(first, Delegated) and first == again
+
+
+async def test_an_answer_that_arrives_while_the_asker_is_parking_is_not_lost(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    service, _, systems = world
+    parent = await ask(pool)
+    asker = await queue.claim(pool, worker="asker", lease_seconds=30)
+    assert asker is not None
+    assert isinstance(
+        await service.request(parent, "ask1", "agents.ask", dict(ASK_DEAL_DESK.arguments)),
+        Delegated,
+    )
+    # The consulted agent finishes before the asker has parked.
+    await work(pool, service, systems, Turn(text="Quick answer."))
+    assert await state(pool, parent) == "running"
+    await queue.suspend(pool, parent, worker="asker", on_agent=True)
+    assert await state(pool, parent) == "queued"  # straight back on the queue, not stuck waiting

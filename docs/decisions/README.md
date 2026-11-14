@@ -16,3 +16,4 @@ old ones, supersede them.
 | [0008](0008-console-roles-from-idp-groups.md) | Console roles come from IdP groups; console rules are plain code |
 | [0009](0009-drafts-act-only-in-the-sandbox.md) | A draft agent can act, but only in the console sandbox |
 | [0010](0010-strict-audience-rule.md) | A strict audience rule, with sharing left to the asker |
+| [0011](0011-mesh-as-runs-for-the-same-person.md) | The mesh: a consulted agent is a run of its own, for the same person, read-only |

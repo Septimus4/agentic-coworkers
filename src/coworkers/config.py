@@ -73,6 +73,7 @@ class Settings(BaseSettings):
     # Run limits
     run_lease_seconds: int = 60
     run_max_steps: int = 12
+    worker_concurrency: int = 4  # runs one worker process works on at a time
 
 
 @lru_cache

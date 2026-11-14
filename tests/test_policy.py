@@ -16,6 +16,8 @@ OK = {
     "data_class": "internal",
     "agent_active": True,
     "grant_active": True,
+    "delegated": False,
+    "writes": False,
 }
 
 ACTIONS = [
@@ -87,6 +89,8 @@ context_st = st.fixed_dictionaries(
         "data_class": st.sampled_from(["internal", "customer", "restricted"]),
         "agent_active": st.booleans(),
         "grant_active": st.booleans(),
+        "delegated": st.booleans(),
+        "writes": st.booleans(),
     }
 )
 
@@ -105,6 +109,7 @@ def test_floor_holds_against_any_team_policy(
         or context["data_class"] == "restricted"
         or not context["agent_active"]
         or not context["grant_active"]
+        or (context["delegated"] and context["writes"])  # a consulted agent only reads
     )
     if floor_broken:
         assert decision.effect is Effect.DENY

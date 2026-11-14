@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS runs (
     venue         jsonb NOT NULL,                 -- surface, channel, thread
     input         jsonb NOT NULL,                 -- text | skill + params | event
     state         text NOT NULL DEFAULT 'queued'
-                  CHECK (state IN ('queued', 'running', 'waiting_approval', 'done', 'failed')),
+                  CHECK (state IN ('queued', 'running', 'waiting_approval', 'waiting_agent',
+                                   'done', 'failed')),
     attempts      int  NOT NULL DEFAULT 0,
     locked_by     text,
     locked_until  timestamptz,
@@ -160,3 +161,20 @@ ALTER TABLE grants ADD COLUMN IF NOT EXISTS decided_at timestamptz;
 -- Which version's chat identity and channels are in place, and why not if they are not.
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS provisioned_version int;
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS provision_error text;
+
+-- When a worker first took the run: queue wait is started_at - created_at.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS started_at timestamptz;
+
+-- A run that consulted another agent waits for it in 'waiting_agent', holding no worker.
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'runs_state_check'
+      AND pg_get_constraintdef(oid) LIKE '%waiting_agent%'
+  ) THEN
+    ALTER TABLE runs DROP CONSTRAINT IF EXISTS runs_state_check;
+    ALTER TABLE runs ADD CONSTRAINT runs_state_check CHECK (state IN
+      ('queued', 'running', 'waiting_approval', 'waiting_agent', 'done', 'failed'));
+  END IF;
+END $$;
+-- The runs of one request, across agents.
+CREATE INDEX IF NOT EXISTS runs_parent ON runs ((venue->>'parent_run'));

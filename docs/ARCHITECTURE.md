@@ -182,6 +182,50 @@ Buttons carry a signature over what they stand for, made with the key only the s
 the API hold; Mattermost keeps the button's context on the server. One callback endpoint
 serves approvals, skills and sharing, and a signature for one kind cannot be used for another.
 
+## The mesh: one team's agent consulting another's
+
+Hundreds of teams means hundreds of agents, and people rarely know which one to ask. Any live
+agent can consult any other with `agents.ask(agent, question)`, and `@foo` is a front door
+that does nothing else. This is a real question asked of `@foo` (one trace, 11 seconds):
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as lee.kowalski
+  participant F as foo (front door)
+  participant STS as Token service
+  participant PG as Postgres
+  participant D as deal-desk
+  participant W as wiki connector
+
+  U->>F: a customer wants 15% off and a custom SLA, who approves?
+  F->>STS: agents.ask(deal-desk, question)
+  STS->>STS: policy: depth, no loop, budget, deal-desk is live
+  STS->>PG: new run for deal-desk · subject lee · chain [foo] · audit
+  STS-->>F: asked; the answer will arrive
+  Note over F: foo's run is parked (waiting_agent), no worker held
+  D->>STS: wiki.search, wiki.read
+  STS-->>D: tokens: sub = lee, act = deal-desk ← foo
+  D->>W: read the Contract Playbook
+  D->>PG: answer into foo's action ledger · wake foo's run
+  F->>U: "From deal-desk: VP approval for the discount, Legal review for the SLA" + source
+```
+
+What makes it safe to leave open by default:
+
+| Property | How |
+|---|---|
+| Consulting cannot widen access | The consulted agent runs for the same person: the subject of every token is still the human, and the calling agents are recorded in the token's `act` chain. It can say nothing the person could not have got by asking it directly |
+| Nobody acts through a middleman | A consulted agent only reads (`platform.mesh.consulted-agents-read-only`), whatever its team permits and whatever anyone approved. Each change has one agent and one person behind it |
+| It cannot run away | Depth 2, no agent twice in a chain, at most four consultations per request: three platform `forbid` policies |
+| The audience rule still holds | The answer carries whether the consulted agent read anything restricted, so the asking agent's reply is delivered accordingly |
+| Each team keeps its own rules | The consulted agent runs its own live version, with its own sources and grants. The caller passes a question, nothing else |
+
+The asking run does not hold a worker while it waits: it parks like a run waiting for a human,
+and the answer is written into its action ledger exactly where a connector's result would be.
+The directory is given to the model as the tool's description (the 25 first live agents);
+beyond that it needs a search, which is not built.
+
 ## Approving an action
 
 ```mermaid
@@ -229,6 +273,8 @@ stateDiagram-v2
   running --> queued: lease expires (worker died)
   running --> waiting_approval: an action needs a human
   waiting_approval --> queued: approval decided
+  running --> waiting_agent: another agent was consulted
+  waiting_agent --> queued: it answered
   running --> done: answer written to outbox
   running --> failed: error, or 3 attempts used
   done --> [*]
@@ -376,6 +422,7 @@ erDiagram
   agents ||--o{ grants : holds
   sources ||--o{ grants : "granted by owner"
   agents ||--o{ runs : executes
+  runs ||--o{ runs : "consults (parent_run)"
   runs ||--o{ run_steps : conversation
   runs ||--o{ approvals : "human decisions"
   runs ||--o{ actions : "idempotency ledger"
@@ -448,7 +495,8 @@ the tools of sources they hold a live grant for.
 | Audience rule: private delivery, notice in the room, share by the asker | Built, tested; verified live by `scripts/smoke.py` |
 | Skills: menu, buttons under answers, emoji on a message | Built, tested; verified live by `scripts/smoke.py` |
 | Skill forms (parameters in a dialog) | Not built |
-| Mesh (`ask_agent`, directory) | Not built |
+| Mesh: `agents.ask`, front door `@foo`, four seeded agents | Built, tested; verified live with the real model. No directory search beyond 25 agents; token budget per chain not built |
+| Workers handle several runs at once (`WORKER_CONCURRENCY`, default 4) | Built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |
 | Evals, load benchmark | Not built |
 | Containers for the platform processes | Built: one image, one compose service per process, each with only its own secrets |

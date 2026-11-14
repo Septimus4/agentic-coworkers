@@ -67,6 +67,12 @@ _SAFE_DEFAULTS: dict[str, Any] = {
     "data_class": "restricted",
     "agent_active": False,
     "grant_active": False,
+    "delegated": True,
+    "writes": True,
+    "callee_active": False,
+    "delegation_depth": 99,
+    "delegation_cycle": True,
+    "delegations_used": 99,
 }
 
 

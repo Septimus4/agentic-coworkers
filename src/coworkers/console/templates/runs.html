@@ -8,7 +8,7 @@
   <input type="text" name="agent" value="{{ agent }}" placeholder="Agent" style="max-width:200px;flex:none">
   <select name="state">
     <option value="">Any state</option>
-    {% for s in ('queued', 'running', 'waiting_approval', 'done', 'failed') %}<option value="{{ s }}" {{ 'selected' if s == state }}>{{ s|replace('_', ' ') }}</option>{% endfor %}
+    {% for s in ('queued', 'running', 'waiting_approval', 'waiting_agent', 'done', 'failed') %}<option value="{{ s }}" {{ 'selected' if s == state }}>{{ s|replace('_', ' ') }}</option>{% endfor %}
   </select>
   <label class="row" style="margin:0;font-weight:400"><input type="checkbox" name="mine" value="true" {{ 'checked' if mine }}> Asked by me</label>
   <button>Filter</button>

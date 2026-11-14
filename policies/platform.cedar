@@ -31,6 +31,38 @@ forbid (principal, action in [Action::"tickets.delete", Action::"code.delete_bra
 forbid (principal, action == Action::"tickets.close", resource)
 unless { context.approved_now };
 
+// --- The mesh: one agent consulting another ------------------------------------------------
+// The consulted agent runs for the same person, with its own team's sources and rules. It can
+// therefore tell the asker nothing they could not have got by asking it directly.
+
+// A consulted agent answers; it does not act. Whoever wants a change asks that agent
+// themselves, so every write has one agent and one person behind it.
+@id("platform.mesh.consulted-agents-read-only")
+forbid (principal, action, resource)
+when { context.delegated && context.writes };
+
+// Chains stay short and cannot loop.
+@id("platform.mesh.depth")
+forbid (principal, action == Action::"agents.ask", resource)
+when { context.delegation_depth >= 2 };
+
+@id("platform.mesh.no-cycle")
+forbid (principal, action == Action::"agents.ask", resource)
+when { context.delegation_cycle };
+
+// One request may fan out to a bounded number of consultations in total.
+@id("platform.mesh.budget")
+forbid (principal, action == Action::"agents.ask", resource)
+when { context.delegations_used >= 4 };
+
+@id("platform.mesh.callee-not-live")
+forbid (principal, action == Action::"agents.ask", resource)
+unless { context.callee_active };
+
+// Default: any live agent may consult any other live agent.
+@id("platform.default.ask-agent")
+permit (principal, action == Action::"agents.ask", resource);
+
 // Default: reading is allowed wherever the agent has a grant.
 @id("platform.default.read")
 permit (principal, action in [Action::"wiki.search", Action::"wiki.read",

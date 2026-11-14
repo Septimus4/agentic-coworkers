@@ -17,7 +17,8 @@ from psycopg import AsyncConnection
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
-from coworkers import telemetry
+from coworkers import mesh, telemetry
+from coworkers.mesh import Delegated
 from coworkers.policy import Effect, PolicyEngine, Request
 from coworkers.store import audit
 from coworkers.store.db import Pool
@@ -44,7 +45,7 @@ class Denied:
     reason: str
 
 
-Grant = Granted | NeedsApproval | Denied
+Grant = Granted | NeedsApproval | Denied | Delegated
 
 
 class TokenClient(Protocol):
@@ -71,9 +72,22 @@ class TokenService:
             if facts is None:
                 return Denied("unknown run, or the run is not active")
             run, source = facts["run"], facts["source"]
+            if action == mesh.ASK:
+                # No source system and no token: the "action" is a run of another agent,
+                # which this service starts itself once policy allows it.
+                asked = await mesh.delegate(
+                    conn,
+                    self._engine,
+                    run,
+                    active=_active(run),
+                    call_id=call_id,
+                    arguments=arguments,
+                )
+                return asked if isinstance(asked, Delegated) else Denied(asked)
             if source is None:
                 return await self._deny(conn, run, action, ("platform.unknown-source",))
 
+            read_only = action.split(".", 1)[1] in source["manifest"].get("read_actions", [])
             declined_by = await _declined(conn, run_id, call_id, digest)
             if declined_by:
                 return Denied(f"declined by {declined_by}")
@@ -90,6 +104,8 @@ class TokenService:
                         "data_class": source["manifest"].get("data_class", "restricted"),
                         "agent_active": _active(run),
                         "grant_active": facts["access_grant"],
+                        "delegated": bool(run["actor_chain"]),
+                        "writes": not read_only,
                     },
                 ),
                 approved=approved,
@@ -167,8 +183,6 @@ class TokenService:
                     "audience": source["manifest"]["audience"],
                 },
             )
-            tool = action.split(".", 1)[1]
-            read_only = tool in source["manifest"].get("read_actions", [])
             return Granted(token, source["manifest"]["url"], str(decision_id), read_only)
 
     async def _deny(
