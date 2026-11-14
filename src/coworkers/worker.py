@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import signal
 import socket
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -29,6 +30,7 @@ from coworkers.config import Settings, get_settings
 from coworkers.model import ChatCompletionsModel, Message, Model, ScriptedModel, ToolSpec
 from coworkers.model.base import from_wire, to_wire
 from coworkers.model.scripted import rule_based
+from coworkers.policy import team
 from coworkers.store import queue
 from coworkers.store.db import Pool, apply_schema, open_pool
 from coworkers.sts.http import HttpTokenClient
@@ -41,9 +43,11 @@ EXHAUSTED = "I ran out of steps before finishing. Try a narrower question."
 FAILED = "Something went wrong on my side and I could not finish. The team has the details."
 
 
-async def tools_for(pool: Pool, run: DictRow) -> list[ToolSpec]:
-    """Tools of every source the agent holds a live grant for, plus the other agents."""
+async def tools_for(pool: Pool, run: DictRow, manifest: Mapping[str, Any]) -> list[ToolSpec]:
+    """Tools of every source the agent holds a live grant for, plus the other agents, minus
+    what its team turned off (policy would refuse those anyway; the model need not see them)."""
     agent_id = run["agent_id"]
+    off = {action for action, choice in team.choices(manifest).items() if choice == "off"}
     async with pool.connection() as conn:
         cur = await conn.execute(
             "SELECT s.id, s.manifest FROM sources s WHERE EXISTS (SELECT 1 FROM grants g WHERE "
@@ -64,8 +68,9 @@ async def tools_for(pool: Pool, run: DictRow) -> list[ToolSpec]:
         ToolSpec(f"{s['id']}.{t['name']}", t["description"], t["parameters"])
         for s in sources
         for t in s["manifest"].get("tools", [])
+        if f"{s['id']}.{t['name']}" not in off
     ]
-    if others and len(run["actor_chain"]) < mesh.MAX_DEPTH:
+    if others and len(run["actor_chain"]) < mesh.MAX_DEPTH and mesh.ASK not in off:
         tools.append(ask_agent_tool(others))
     return tools
 
@@ -112,8 +117,21 @@ def first_messages(manifest: dict[str, Any], run: DictRow) -> list[Message]:
     return [Message("system", system_prompt(manifest, run["principal"])), Message("user", user)]
 
 
+ModelFor = Callable[[str], Model]
+"""The model behind an alias (``default``, or one from ``MODEL_ALIASES``)."""
+
+
+def step_limit(settings: Settings, manifest: Mapping[str, Any]) -> int:
+    """A team may give its agent fewer steps than the platform allows, never more."""
+    try:
+        wanted = int(manifest.get("limits", {}).get("max_steps", settings.run_max_steps))
+    except (AttributeError, TypeError, ValueError):
+        return settings.run_max_steps
+    return max(1, min(wanted, settings.run_max_steps))
+
+
 async def handle(
-    pool: Pool, settings: Settings, model: Model, gateway: ActionGateway, run: DictRow
+    pool: Pool, settings: Settings, model_for: ModelFor, gateway: ActionGateway, run: DictRow
 ) -> str:
     """Run the loop for one claimed run. Returns how it ended: done, suspended or exhausted."""
     run_id = run["id"]
@@ -128,16 +146,17 @@ async def handle(
     async def save(history: Sequence[Message]) -> None:
         await queue.save_steps(pool, run_id, [to_wire(m) for m in history])
 
+    manifest = row["manifest"]
     saved = await queue.load_steps(pool, run_id)
-    messages = [from_wire(m) for m in saved] or first_messages(row["manifest"], run)
+    messages = [from_wire(m) for m in saved] or first_messages(manifest, run)
 
     result = await run_loop(
-        model,
+        model_for(str(manifest.get("model") or "default")),
         gateway,
         run_id,
         messages,
-        await tools_for(pool, run),
-        max_steps=settings.run_max_steps,
+        await tools_for(pool, run, manifest),
+        max_steps=step_limit(settings, manifest),
         checkpoint=save,
     )
     await save(result.messages)
@@ -181,15 +200,20 @@ async def _request_approval(pool: Pool, run_id: Any, pending: Pending) -> None:
         )
 
 
-def build_model(settings: Settings) -> Model:
-    """``MODEL_DEFAULT=scripted`` selects the rule-based stand-in, for CI and load runs."""
-    if settings.model_default == "scripted":
-        return ScriptedModel(rule_based, delay_seconds=settings.scripted_delay_ms / 1000)
-    return ChatCompletionsModel(
-        model=settings.model_default,
-        base_url=settings.openai_base_url,
-        api_key=settings.secret("openai_api_key"),
-    )
+def models(settings: Settings) -> ModelFor:
+    """One client per model in use. An alias the platform does not know gets the default."""
+
+    @functools.cache
+    def named(name: str) -> Model:
+        if name == "scripted":  # the rule-based stand-in, for CI and load runs
+            return ScriptedModel(rule_based, delay_seconds=settings.scripted_delay_ms / 1000)
+        return ChatCompletionsModel(
+            model=name,
+            base_url=settings.openai_base_url,
+            api_key=settings.secret("openai_api_key"),
+        )
+
+    return lambda alias: named(settings.model_aliases.get(alias, settings.model_default))
 
 
 async def _keep_lease(pool: Pool, run_id: Any, lease: int) -> None:
@@ -201,7 +225,8 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     telemetry.setup("worker")
     settings = get_settings()
-    model = build_model(settings)
+    model_for = models(settings)
+    model_for("default")  # a missing model key is a startup error, not the first run's
     pool = await open_pool(settings.secret("database_url"))
     await apply_schema(pool)
     gateway = ActionGateway(
@@ -221,13 +246,20 @@ async def main() -> None:
     # Runs spend their time waiting on the model and on source systems, so one process
     # works on several at once.
     await asyncio.gather(
-        *(_work(pool, settings, model, gateway, stop) for _ in range(settings.worker_concurrency))
+        *(
+            _work(pool, settings, model_for, gateway, stop)
+            for _ in range(settings.worker_concurrency)
+        )
     )
     await pool.close()
 
 
 async def _work(
-    pool: Pool, settings: Settings, model: Model, gateway: ActionGateway, stop: asyncio.Event
+    pool: Pool,
+    settings: Settings,
+    model_for: ModelFor,
+    gateway: ActionGateway,
+    stop: asyncio.Event,
 ) -> None:
     while not stop.is_set():
         run = await queue.claim(pool, worker=WORKER, lease_seconds=settings.run_lease_seconds)
@@ -237,7 +269,7 @@ async def _work(
         log.info("run %s for %s by %s", run["id"], run["agent_id"], run["principal"])
         lease = asyncio.create_task(_keep_lease(pool, run["id"], settings.run_lease_seconds))
         try:
-            await _traced(pool, settings, model, gateway, run)
+            await _traced(pool, settings, model_for, gateway, run)
         finally:
             lease.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -245,7 +277,7 @@ async def _work(
 
 
 async def _traced(
-    pool: Pool, settings: Settings, model: Model, gateway: ActionGateway, run: DictRow
+    pool: Pool, settings: Settings, model_for: ModelFor, gateway: ActionGateway, run: DictRow
 ) -> None:
     """One span per attempt, inside the trace that the surface started for this request."""
     agent, started = run["agent_id"], time.monotonic()
@@ -266,7 +298,7 @@ async def _traced(
         try:
             if run["attempts"] > queue.MAX_ATTEMPTS:
                 raise RuntimeError("too many attempts")  # noqa: TRY301 - same ending as any failure
-            outcome = await handle(pool, settings, model, gateway, run)
+            outcome = await handle(pool, settings, model_for, gateway, run)
         except Exception as exc:
             log.exception("run %s failed", run["id"])
             outcome = "failed"

@@ -18,10 +18,12 @@ from fastapi.responses import RedirectResponse, Response
 from psycopg.types.json import Jsonb
 
 from coworkers import approvals, telemetry
+from coworkers.config import get_settings
 from coworkers.console import access
 from coworkers.console.access import User
 from coworkers.console.auth import Actor, Forbidden, Viewer
 from coworkers.console.views import fetch, load_agent, one, page, pool_of, templates
+from coworkers.policy import team
 from coworkers.skills import as_lines, parse_lines, slug
 from coworkers.store import audit, queue
 
@@ -270,6 +272,14 @@ async def edit_agent(request: Request, user: Viewer, agent_id: str) -> Response:
         "SELECT * FROM agent_versions WHERE agent_id = %s ORDER BY version DESC LIMIT 1",
         agent_id,
     )
+    sources = await fetch(
+        pool,
+        "SELECT s.id, s.manifest FROM sources s WHERE EXISTS (SELECT 1 FROM grants g WHERE "
+        "g.source_id = s.id AND g.agent_id = %s AND g.action IS NULL AND g.revoked_at IS NULL "
+        "AND (g.expires_at IS NULL OR g.expires_at > now())) ORDER BY s.id",
+        agent_id,
+    )
+    settings = get_settings()
     return await page(
         request,
         user,
@@ -277,6 +287,18 @@ async def edit_agent(request: Request, user: Viewer, agent_id: str) -> Response:
         agent=agent,
         manifest=latest["manifest"],
         skill_lines=as_lines(latest["manifest"]),
+        models=["default", *sorted(settings.model_aliases)],
+        max_steps=settings.run_max_steps,
+        choices=team.choices(latest["manifest"]),
+        actions=[
+            {
+                "name": f"{s['id']}.{t['name']}",
+                "description": t.get("description", "").split("\n")[0],
+                "writes": t["name"] not in s["manifest"].get("read_actions", []),
+            }
+            for s in sources
+            for t in s["manifest"].get("tools", [])
+        ],
     )
 
 
@@ -290,10 +312,25 @@ async def create_version(
     instructions: Annotated[str, Form()],
     channels: Annotated[str, Form()] = "",
     skills: Annotated[str, Form()] = "",
+    model: Annotated[str, Form()] = "default",
+    max_steps: Annotated[int, Form()] = 12,
 ) -> Response:
     pool = pool_of(request)
     agent = await load_agent(pool, user, agent_id)
     require(access.can_edit_agent(user, agent), "Only the agent's team can change it.")
+    settings = get_settings()
+    # One form field per action, "permission:<action>"; anything but a known choice means
+    # "as the platform decides" and is not stored.
+    form = await request.form()
+    permissions = team.choices(
+        {
+            "permissions": {
+                key.removeprefix("permission:"): value
+                for key, value in form.items()
+                if key.startswith("permission:")
+            }
+        }
+    )
     async with pool.connection() as conn, conn.transaction():
         cur = await conn.execute(
             "SELECT version, manifest FROM agent_versions WHERE agent_id = %s "
@@ -309,6 +346,9 @@ async def create_version(
             "instructions": instructions.strip()[:8000],
             "channels": _lines(channels)[:20],
             "skills": parse_lines(skills),
+            "model": model if model in settings.model_aliases else "default",
+            "limits": {"max_steps": max(1, min(max_steps, settings.run_max_steps))},
+            "permissions": permissions,
         }
         if manifest == latest["manifest"]:
             return back(request, f"/agents/{agent_id}", "Nothing changed.")

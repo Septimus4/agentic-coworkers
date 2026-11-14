@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 
 from coworkers import worker
 from coworkers.agent.gateway import ActionGateway
-from coworkers.config import get_settings
+from coworkers.config import Settings, get_settings
 from coworkers.model import ScriptedModel, Turn
 from coworkers.store import queue
 from coworkers.store.db import Pool
@@ -53,7 +53,7 @@ async def test_a_finished_run_leaves_one_reply_and_its_conversation(pool: Pool) 
     run = await queue.claim(pool, worker=worker.WORKER, lease_seconds=60)
     assert run is not None
     model = ScriptedModel([Turn(text="Hello Lee.")])
-    await worker._traced(pool, get_settings(), model, NO_GATEWAY, run)
+    await worker._traced(pool, get_settings(), lambda _: model, NO_GATEWAY, run)
     assert await state(pool) == {
         "state": "done",
         "error": None,
@@ -70,7 +70,7 @@ async def test_a_failing_model_ends_the_run_with_an_apology_not_silence(pool: Po
     def broken(messages: Any, tools: Any) -> Turn:
         raise RuntimeError("provider said no: sk-secret prompt text")
 
-    await worker._traced(pool, get_settings(), ScriptedModel(broken), NO_GATEWAY, run)
+    await worker._traced(pool, get_settings(), lambda _: ScriptedModel(broken), NO_GATEWAY, run)
     after = await state(pool)
     assert (after["state"], after["replies"]) == ("failed", [worker.FAILED])
     assert "sk-secret" not in worker.FAILED
@@ -84,8 +84,55 @@ async def test_a_run_that_keeps_killing_its_worker_is_ended_with_an_apology(pool
     assert run is not None and run["attempts"] > queue.MAX_ATTEMPTS
 
     never_asked = ScriptedModel([])
-    await worker._traced(pool, get_settings(), never_asked, NO_GATEWAY, run)
+    await worker._traced(pool, get_settings(), lambda _: never_asked, NO_GATEWAY, run)
     after = await state(pool)
     assert (after["state"], after["replies"]) == ("failed", [worker.FAILED])
     assert "too many attempts" in after["error"]
     assert await queue.claim(pool, worker="other", lease_seconds=60) is None
+
+
+# --- What a team set for its agent ---
+
+
+def test_a_team_can_lower_the_step_limit_never_raise_it() -> None:
+    platform = get_settings().run_max_steps
+    assert worker.step_limit(get_settings(), {}) == platform
+    assert worker.step_limit(get_settings(), {"limits": {"max_steps": 3}}) == 3
+    assert worker.step_limit(get_settings(), {"limits": {"max_steps": 10_000}}) == platform
+    assert worker.step_limit(get_settings(), {"limits": {"max_steps": "many"}}) == platform
+    assert worker.step_limit(get_settings(), {"limits": "none"}) == platform
+
+
+def test_an_agent_runs_on_the_model_its_team_chose_from_what_the_platform_offers() -> None:
+    offered = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        model_default="scripted",
+        model_aliases={"fast": "small-model"},
+        openai_api_key="k",
+    )
+    model_for = worker.models(offered)
+    assert model_for("default").name == "scripted"
+    assert model_for("fast").name == "small-model"
+    assert model_for("not-offered") is model_for("default")
+
+
+async def test_the_model_is_not_offered_tools_its_team_turned_off(pool: Pool) -> None:
+    await queued(pool)
+    tools = [{"name": name, "description": name, "parameters": {}} for name in ("search", "read")]
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO sources (id, owner, manifest) VALUES ('wiki', 'team-it', %s)",
+            (Jsonb({"tools": tools, "read_actions": ["search", "read"]}),),
+        )
+        await conn.execute(
+            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
+            "VALUES ('eng-oncall', 'wiki', 'ada', 'casey')"
+        )
+    run = await queue.claim(pool, worker=worker.WORKER, lease_seconds=60)
+    assert run is not None
+
+    async def offered(permissions: dict[str, str]) -> list[str]:
+        return [t.name for t in await worker.tools_for(pool, run, {"permissions": permissions})]
+
+    assert await offered({}) == ["wiki.search", "wiki.read"]
+    assert await offered({"wiki.read": "off"}) == ["wiki.search"]

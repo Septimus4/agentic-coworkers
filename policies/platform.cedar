@@ -25,6 +25,13 @@ unless { context.grant_active };
 @id("platform.ceiling.no-delete")
 forbid (principal, action in [Action::"tickets.delete", Action::"code.delete_branch"], resource);
 
+// Ceiling "ask": creating a ticket puts a person's name on something new, so that person
+// agrees to it, case by case or with their own standing approval. A team cannot waive this
+// for its members.
+@id("platform.ceiling.ask.create-ticket")
+forbid (principal, action == Action::"tickets.create", resource)
+unless { context.approved };
+
 // Ceiling "ask": these need a fresh human decision every time. A standing grant is not
 // enough, whatever a team permits.
 @id("platform.ceiling.ask.close-ticket")

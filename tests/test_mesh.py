@@ -174,7 +174,8 @@ async def work(pool: Pool, service: TokenService, systems: Systems, *turns: Turn
     run = await queue.claim(pool, worker=worker.WORKER, lease_seconds=30)
     assert run is not None
     gateway = ActionGateway(pool, service, systems)
-    await worker.handle(pool, get_settings(), ScriptedModel(list(turns)), gateway, run)
+    model = ScriptedModel(list(turns))
+    await worker.handle(pool, get_settings(), lambda _: model, gateway, run)
     return run
 
 
@@ -201,7 +202,7 @@ async def test_one_agent_consults_another_for_the_same_person(
     # The front door decides this is the deal desk's question, and parks.
     run = await work(pool, service, systems, Turn(tool_calls=(ASK_DEAL_DESK,)))
     assert run["id"] == parent and await state(pool, parent) == "waiting_agent"
-    assert [t.name for t in await worker.tools_for(pool, run)] == ["agents.ask"]
+    assert [t.name for t in await worker.tools_for(pool, run, {})] == ["agents.ask"]
 
     # The deal desk runs as a run of its own: for lee, with the front door on record.
     search = ToolCall("s1", "wiki.search", {"query": "discount"})
@@ -304,7 +305,7 @@ async def test_chains_are_short_and_cannot_loop(
         cur = await conn.execute("SELECT * FROM runs WHERE id = %s", (grandchild.run_id,))
         deepest = await cur.fetchone()
     assert deepest is not None and deepest["actor_chain"] == ["agent:deal-desk", "agent:foo"]
-    assert "agents.ask" not in [t.name for t in await worker.tools_for(pool, deepest)]
+    assert "agents.ask" not in [t.name for t in await worker.tools_for(pool, deepest, {})]
     too_deep = await service.request(UUID(grandchild.run_id), "c5", "agents.ask", itself)
     assert isinstance(too_deep, Denied) and "platform.mesh.depth" in too_deep.reason
 

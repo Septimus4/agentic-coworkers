@@ -52,6 +52,7 @@
     <dt>Team</dt><dd>{{ agent.home_channel }}</dd>
     <dt>Sponsor</dt><dd>{{ agent.sponsor }}</dd>
     <dt>Channels</dt><dd>{{ (manifest.channels or [])|join(', ') or 'Only its team channel and direct messages' }}</dd>
+    <dt>Model</dt><dd>{{ manifest.model or 'default' }}{% if (manifest.limits or {}).max_steps %} · up to {{ manifest.limits.max_steps }} steps per question{% endif %}</dd>
     <dt>Live version</dt><dd>{{ agent.published_version or 'none' }}</dd>
     <dt>Last used</dt><dd>{{ agent.last_run|ago }}</dd>
   </dl>

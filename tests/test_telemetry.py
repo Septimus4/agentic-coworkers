@@ -103,7 +103,9 @@ async def test_one_request_is_one_trace_without_content(
     )
     run = await queue.claim(pool, worker=worker.WORKER, lease_seconds=30)
     assert run is not None
-    await worker._traced(pool, get_settings(), model, ActionGateway(pool, service, _system), run)
+    await worker._traced(
+        pool, get_settings(), lambda _: model, ActionGateway(pool, service, _system), run
+    )
 
     found = by_name(spans)
     root, agent = found["mattermost.message"], found["invoke_agent eng-oncall"]

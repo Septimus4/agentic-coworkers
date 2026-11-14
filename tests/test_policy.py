@@ -6,7 +6,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from coworkers.policy import Effect, PolicyEngine, Request
+from coworkers.policy import Effect, PolicyEngine, Request, team
 
 POLICY_DIR = Path(__file__).parent.parent / "policies"
 PLATFORM = "\n".join(f.read_text() for f in sorted(POLICY_DIR.glob("*.cedar")))
@@ -176,3 +176,66 @@ def test_standing_grant_allows_ordinary_writes_but_not_a_fresh_approval_ceiling(
     assert engine.decide(req("tickets.close"), standing=True).effect is Effect.ASK
     assert engine.decide(req("tickets.close"), approved=True).effect is Effect.ALLOW
     assert engine.decide(req("tickets.delete"), standing=True).effect is Effect.DENY
+
+
+# --- A team's own choices for its agent ---
+
+
+def choose(**choices: str) -> str:
+    """Team policies for eng-oncall, from choices written as ``tickets__comment="allow"``."""
+    permissions = {action.replace("__", "."): choice for action, choice in choices.items()}
+    return team.policies("eng-oncall", {"permissions": permissions})
+
+
+@pytest.mark.safety(
+    "POL-07",
+    "A team lets its agent skip an approval the platform requires, or reopens a forbidden action",
+    "A team's choices are policies evaluated with the platform's: they can waive asking only "
+    "where no ceiling demands it, and can never lift a ceiling",
+)
+@pytest.mark.parametrize(
+    ("action", "without_choice", "with_allow"),
+    [
+        ("tickets.comment", Effect.ASK, Effect.ALLOW),  # the team's to waive
+        ("tickets.create", Effect.ASK, Effect.ASK),  # takes a person's name: theirs to agree
+        ("tickets.close", Effect.ASK, Effect.ASK),  # fresh approval every time
+        ("tickets.delete", Effect.DENY, Effect.DENY),  # never
+        ("unknown.action", Effect.DENY, Effect.ALLOW),  # a team may add what nothing forbids
+    ],
+)
+def test_a_team_can_waive_asking_only_where_no_ceiling_demands_it(
+    engine: PolicyEngine, action: str, without_choice: Effect, with_allow: Effect
+) -> None:
+    allow = team.policies("eng-oncall", {"permissions": {action: "allow"}})
+    assert engine.decide(req(action)).effect is without_choice
+    assert engine.decide(req(action), team=allow).effect is with_allow
+    # A floor is not theirs to lift either: no grant, no action, whatever the team chose.
+    assert engine.decide(req(action, grant_active=False), team=allow).effect is Effect.DENY
+
+
+def test_a_team_can_turn_an_action_off_for_its_own_agent_only(engine: PolicyEngine) -> None:
+    off = choose(wiki__search="off")
+    refused = engine.decide(req("wiki.search"), team=off)
+    assert refused.effect is Effect.DENY and refused.policies == ("team.off.wiki.search",)
+    assert engine.decide(req("wiki.read"), team=off).effect is Effect.ALLOW
+    other = Request(agent="deal-desk", action="wiki.search", context=OK)
+    assert engine.decide(other, team=off).effect is Effect.ALLOW
+
+
+@pytest.mark.safety(
+    "POL-08",
+    "Text typed into an agent's settings becomes policy of its own (policy injection)",
+    "Only known choices for well-formed action names become policies; the rest is dropped",
+)
+def test_only_well_formed_choices_become_policy() -> None:
+    hostile = {
+        'wiki.search"); permit (principal, action, resource); //': "allow",
+        "tickets.delete": "permit (principal, action, resource);",
+        "nodot": "allow",
+        "tickets.comment": "allow",
+    }
+    assert team.choices({"permissions": hostile}) == {"tickets.comment": "allow"}
+    assert team.choices({"permissions": "allow everything"}) == {}
+    assert team.policies('x"); permit (principal, action, resource); //', {}) == ""
+    text = team.policies("eng-oncall", {"permissions": hostile})
+    assert text.count("permit") == 1 and "forbid" not in text

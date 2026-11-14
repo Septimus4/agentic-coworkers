@@ -73,7 +73,7 @@ class Lab:
         model = ScriptedModel(list(turns))
         self.models.append(model)
         gateway = ActionGateway(self.pool, self.service, self.systems)
-        await worker.handle(self.pool, get_settings(), model, gateway, run)
+        await worker.handle(self.pool, get_settings(), lambda _: model, gateway, run)
         return run
 
     async def rows(self, sql: str, *params: Any) -> list[dict[str, Any]]:

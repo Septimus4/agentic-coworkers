@@ -138,6 +138,34 @@ async def test_only_the_agents_team_can_change_it(call: Call, pool: Pool) -> Non
     assert await scalar(pool, LIVE_VERSION) == 1
 
 
+async def test_a_teams_settings_are_saved_within_what_the_platform_offers(
+    call: Call, pool: Pool
+) -> None:
+    settings = {
+        **NEW_VERSION,
+        "model": "a-model-the-platform-does-not-offer",
+        "max_steps": "500",
+        "permission:wiki.search": "off",
+        "permission:tickets.comment": "allow",
+        "permission:tickets.close": "",  # as the platform decides
+        "permission:not-an-action": "allow",
+        "permission:tickets.delete": "whatever",
+    }
+    await call(ADA, "POST", "/agents/eng-oncall/versions", data=settings)
+    manifest = await scalar(
+        pool, "SELECT manifest FROM agent_versions WHERE agent_id = 'eng-oncall' AND version = 2"
+    )
+    assert manifest["model"] == "default"
+    assert manifest["limits"] == {"max_steps": 12}
+    assert manifest["permissions"] == {"tickets.comment": "allow", "wiki.search": "off"}
+    # Like any change, it applies only once someone else has approved it.
+    assert await scalar(pool, LIVE_VERSION) == 1
+    # The form offers a choice for each action of a source the agent has, or has asked for.
+    await call(ADA, "POST", "/agents/eng-oncall/grants", data={"source_id": "wiki"})
+    form = (await call(ADA, "GET", "/agents/eng-oncall/edit")).text
+    assert 'name="permission:wiki.search"' in form
+
+
 @pytest.mark.safety(
     "CON-02",
     "One person changes what an agent does and puts it live alone",

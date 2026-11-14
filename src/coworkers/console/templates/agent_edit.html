@@ -15,6 +15,34 @@
   <textarea id="skills" name="skills" style="min-height:110px" placeholder="Open a ticket | ticket | Open a ticket for the problem discussed here.">{{ skill_lines }}</textarea>
   <label for="instructions">Instructions <span class="hint">the team's part. Platform rules on sources, citations and approvals are added automatically.</span></label>
   <textarea id="instructions" name="instructions" required>{{ manifest.instructions }}</textarea>
+  <h2>Settings for this agent</h2>
+  <div class="row">
+    <div>
+      <label for="model">Model <span class="hint">offered by the platform</span></label>
+      <select id="model" name="model" style="width:auto">{% for m in models %}<option {{ 'selected' if (manifest.model or 'default') == m }}>{{ m }}</option>{% endfor %}</select>
+    </div>
+    <div>
+      <label for="max_steps">Steps per question <span class="hint">at most {{ max_steps }}</span></label>
+      <input type="number" id="max_steps" name="max_steps" min="1" max="{{ max_steps }}" value="{{ (manifest.limits or {}).max_steps or max_steps }}" style="width:90px">
+    </div>
+  </div>
+  {% if actions %}
+  <label>What it may do <span class="hint">within the platform's limits, which always win. Changes that take a person's name still wait for that person where the platform says so.</span></label>
+  <table>
+    <tr><th>Action</th><th>What it does</th><th>For this agent</th></tr>
+    {% for a in actions %}
+    <tr>
+      <td class="mono">{{ a.name }}</td>
+      <td>{{ a.description }}</td>
+      <td><select name="permission:{{ a.name }}" aria-label="{{ a.name }}" style="width:auto">
+        <option value="">As the platform decides</option>
+        {% if a.writes %}<option value="allow" {{ 'selected' if choices.get(a.name) == 'allow' }}>Without asking each time</option>{% endif %}
+        <option value="off" {{ 'selected' if choices.get(a.name) == 'off' }}>Off</option>
+      </select></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
   <p class="row" style="margin-top:16px"><button class="primary">Save as new version</button> <a href="/agents/{{ agent.id }}">Cancel</a></p>
 </form>
 {% endblock %}

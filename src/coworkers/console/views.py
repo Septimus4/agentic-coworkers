@@ -23,7 +23,7 @@ from coworkers.config import get_settings
 from coworkers.console import access
 from coworkers.console.access import User
 from coworkers.console.auth import Viewer, current_user
-from coworkers.policy import PolicyEngine
+from coworkers.policy import PolicyEngine, team
 from coworkers.policy import Request as PolicyRequest
 from coworkers.skills import skills_of
 from coworkers.store import audit
@@ -177,10 +177,15 @@ async def agents(request: Request, user: Viewer, q: str = "", mine: bool = False
 
 
 def permissions(
-    engine: PolicyEngine, agent_id: str, sources: list[dict[str, Any]], standing: set[str]
+    engine: PolicyEngine,
+    agent_id: str,
+    sources: list[dict[str, Any]],
+    standing: set[str],
+    manifest: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Rule 2 as a table: what this agent may do, per action, and which policy says so."""
     rows = []
+    own = team.policies(agent_id, manifest)
     for source in sources:
         manifest = source["manifest"]
         for tool in manifest.get("tools", []):
@@ -202,6 +207,7 @@ def permissions(
                     },
                 ),
                 standing=action in standing,
+                team=own,
             )
             rows.append(
                 {
@@ -271,7 +277,9 @@ async def agent(request: Request, user: Viewer, agent_id: str) -> Response:
         latest=latest,
         pending=latest if latest["approved_by"] is None else None,
         grants=grants,
-        permissions=permissions(request.app.state.engine, agent_id, live_sources, standing),
+        permissions=permissions(
+            request.app.state.engine, agent_id, live_sources, standing, row["manifest"]
+        ),
         requestable=[s for s in requestable if s["id"] not in held],
         runs=[r for r in runs if access.can_see_run(user, r, row)],
         can={

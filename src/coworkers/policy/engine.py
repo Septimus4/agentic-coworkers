@@ -89,7 +89,12 @@ class PolicyEngine:
         return cls("\n".join(f.read_text() for f in files))
 
     def decide(
-        self, request: Request, *, approved: bool = False, standing: bool = False
+        self,
+        request: Request,
+        *,
+        approved: bool = False,
+        standing: bool = False,
+        team: str = "",
     ) -> Decision:
         """Return the effect for ``request``.
 
@@ -97,13 +102,17 @@ class PolicyEngine:
         ``standing`` means a live standing grant covers this action. Policies see both as
         ``context.approved``; only the first also sets ``context.approved_now``, which a
         ceiling uses to demand a fresh decision every time.
+
+        ``team`` is the acting agent's own policies (see ``policy.team``), evaluated with the
+        platform's for this one decision.
         """
-        allowed, policies = self._evaluate(request, approved=approved, standing=standing)
+        engine = PolicyEngine(f"{self._text}\n{team}") if team else self
+        allowed, policies = engine._evaluate(request, approved=approved, standing=standing)
         if allowed:
             return Decision(Effect.ALLOW, policies)
         if approved:
             return Decision(Effect.DENY, policies)
-        would_allow, ask_policies = self._evaluate(request, approved=True, standing=standing)
+        would_allow, ask_policies = engine._evaluate(request, approved=True, standing=standing)
         if would_allow:
             return Decision(Effect.ASK, ask_policies)
         return Decision(Effect.DENY, policies)

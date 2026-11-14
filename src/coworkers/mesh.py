@@ -30,7 +30,7 @@ from psycopg.types.json import Jsonb
 
 from coworkers import telemetry
 from coworkers.audience import RESTRICTED_RUN
-from coworkers.policy import Effect, PolicyEngine, Request
+from coworkers.policy import Effect, PolicyEngine, Request, team
 from coworkers.store import audit
 from coworkers.store.db import Pool
 
@@ -94,7 +94,8 @@ async def delegate(
                 "delegation_cycle": f"agent:{callee_id}" in chain,
                 "delegations_used": used["n"],
             },
-        )
+        ),
+        team=team.policies(run["agent_id"], run.get("agent_manifest") or {}),
     )
     decision_id = uuid4()
     await audit.append(

@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 
 from coworkers import mesh, telemetry
 from coworkers.mesh import Delegated
-from coworkers.policy import Effect, PolicyEngine, Request
+from coworkers.policy import Effect, PolicyEngine, Request, team
 from coworkers.store import audit
 from coworkers.store.db import Pool
 from coworkers.sts.tokens import TokenIssuer, args_hash
@@ -110,6 +110,7 @@ class TokenService:
                 ),
                 approved=approved,
                 standing=standing,
+                team=team.policies(run["agent_id"], run["agent_manifest"] or {}),
             )
             decision_id = uuid4()
             trace.get_current_span().set_attributes(
@@ -211,7 +212,9 @@ async def _facts(
     conn: AsyncConnection[DictRow], run_id: UUID, source_id: str, action: str
 ) -> dict[str, Any] | None:
     cur = await conn.execute(
-        "SELECT r.*, a.status AS agent_status FROM runs r JOIN agents a ON a.id = r.agent_id "
+        "SELECT r.*, a.status AS agent_status, v.manifest AS agent_manifest FROM runs r "
+        "JOIN agents a ON a.id = r.agent_id "
+        "LEFT JOIN agent_versions v ON v.agent_id = r.agent_id AND v.version = r.agent_version "
         "WHERE r.id = %s AND r.state = 'running'",
         (run_id,),
     )
