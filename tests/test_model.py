@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from coworkers.model import ChatCompletionsModel, Message, ScriptedModel, ToolCall, ToolSpec, Turn
+from coworkers.model.scripted import rule_based
 
 TOOL = ToolSpec(
     name="code.owners",
@@ -87,3 +88,16 @@ async def test_scripted_model_replays_turns_and_records_what_it_saw() -> None:
     assert (await model.turn([Message("user", "a")], [])).text == "one"
     assert (await model.turn([Message("user", "b")], [])).text == "two"
     assert model.seen[1][0].content == "b"
+
+
+def test_rule_based_stand_in_asks_for_the_right_tool_then_reports() -> None:
+    owner = rule_based(
+        [Message("user", "lee asks in #eng-all:\n@eng-oncall who owns billing?")], []
+    )
+    assert owner.tool_calls[0].name == "code.owners"
+    assert owner.tool_calls[0].arguments == {"service": "billing"}
+    ticket = rule_based([Message("user", "@bot open a ticket for the email outage.")], [])
+    assert ticket.tool_calls[0].name == "tickets.create"
+    assert ticket.tool_calls[0].arguments["subject"] == "the email outage"
+    done = rule_based([Message("user", "x"), Message("tool", "created #7", tool_call_id="c")], [])
+    assert "created #7" in done.text

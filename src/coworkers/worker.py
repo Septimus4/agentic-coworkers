@@ -21,8 +21,9 @@ from coworkers.agent.gateway import ActionGateway, Pending
 from coworkers.agent.loop import run_loop
 from coworkers.agent.prompt import system_prompt
 from coworkers.config import Settings, get_settings
-from coworkers.model import ChatCompletionsModel, Message, Model, ToolSpec
+from coworkers.model import ChatCompletionsModel, Message, Model, ScriptedModel, ToolSpec
 from coworkers.model.base import from_wire, to_wire
+from coworkers.model.scripted import rule_based
 from coworkers.store import queue
 from coworkers.store.db import Pool, apply_schema, open_pool
 from coworkers.sts.http import HttpTokenClient
@@ -125,6 +126,19 @@ async def _outbox(pool: Pool, run_id: Any, kind: str, text: str) -> None:
         )
 
 
+def build_model(settings: Settings) -> Model:
+    """``MODEL_DEFAULT=scripted`` selects the rule-based stand-in, for CI and load runs."""
+    if settings.model_default == "scripted":
+        return ScriptedModel(rule_based)
+    if not settings.openai_api_key:
+        raise SystemExit("OPENAI_API_KEY is not set (or set MODEL_DEFAULT=scripted)")
+    return ChatCompletionsModel(
+        model=settings.model_default,
+        base_url=settings.openai_base_url,
+        api_key=settings.openai_api_key,
+    )
+
+
 async def _keep_lease(pool: Pool, run_id: Any, lease: int) -> None:
     while await queue.heartbeat(pool, run_id, worker=WORKER, lease_seconds=lease):
         await asyncio.sleep(lease / 3)
@@ -133,15 +147,9 @@ async def _keep_lease(pool: Pool, run_id: Any, lease: int) -> None:
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     settings = get_settings()
-    if not settings.openai_api_key:
-        raise SystemExit("OPENAI_API_KEY is not set; the worker needs a model endpoint")
+    model = build_model(settings)
     pool = await open_pool(settings.database_url)
     await apply_schema(pool)
-    model = ChatCompletionsModel(
-        model=settings.model_default,
-        base_url=settings.openai_base_url,
-        api_key=settings.openai_api_key,
-    )
     gateway = ActionGateway(pool, HttpTokenClient(settings.api_url, settings.service_secret))
     log.info("worker %s up, model %s", WORKER, settings.model_default)
     while True:
