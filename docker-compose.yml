@@ -1,0 +1,193 @@
+# Foo Corp's internal systems. Everything binds to localhost only.
+# On first start the databases and file stores are restored from ./seed.
+#   Mattermost  http://localhost:8065   chat
+#   Gitea       http://localhost:3000   code
+#   BookStack   http://localhost:6875   wiki
+#   Redmine     http://localhost:3080   tickets
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mmuser
+      POSTGRES_PASSWORD: mmpass
+      POSTGRES_DB: mattermost
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+      - ${SEED_DIR:-./seed}:/seed:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mmuser -d mattermost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mattermost:
+    image: mattermost/mattermost-enterprise-edition:11.5.0
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8065:8065"
+    environment:
+      TZ: UTC
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: postgres://mmuser:mmpass@postgres:5432/mattermost?sslmode=disable&connect_timeout=10
+      MM_SERVICESETTINGS_SITEURL: http://localhost:8065
+      MM_TEAMSETTINGS_MAXUSERSPERTEAM: "10000"
+      # no telemetry or calls home to Mattermost
+      MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
+      MM_LOGSETTINGS_ENABLESENTRY: "false"
+      MM_SERVICESETTINGS_ENABLESECURITYFIXALERT: "false"
+      MM_ANNOUNCEMENTSETTINGS_ADMINNOTICESENABLED: "false"
+      MM_ANNOUNCEMENTSETTINGS_USERNOTICESENABLED: "false"
+      MM_PLUGINSETTINGS_ENABLEREMOTEMARKETPLACE: "false"
+      MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS: "false"
+    volumes:
+      - mmdata:/mattermost/data
+      - mmconfig:/mattermost/config
+      - mmlogs:/mattermost/logs
+      - mmplugins:/mattermost/plugins
+      - mmclientplugins:/mattermost/client/plugins
+    # no healthcheck: this image has no shell or curl; poll /api/v4/system/ping instead
+
+  gitea:
+    image: gitea/gitea:1.24
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      restore-files:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      USER_UID: "1000"
+      USER_GID: "1000"
+      GITEA__database__DB_TYPE: postgres
+      GITEA__database__HOST: postgres:5432
+      GITEA__database__NAME: gitea
+      GITEA__database__USER: gitea
+      GITEA__database__PASSWD: giteapass
+      GITEA__server__ROOT_URL: http://localhost:3000/
+      GITEA__server__DISABLE_SSH: "true"
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__service__REQUIRE_SIGNIN_VIEW: "true"
+      GITEA__webhook__ALLOWED_HOST_LIST: "*"
+      GITEA__server__OFFLINE_MODE: "true"
+      GITEA__cron_0x2E_update_checker__ENABLED: "false"
+    volumes:
+      - giteadata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  wiki-db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: wikiroot
+      MARIADB_DATABASE: bookstack
+      MARIADB_USER: bookstack
+      MARIADB_PASSWORD: bookstackpass
+    volumes:
+      - wikidb:/var/lib/mysql
+      - ./wiki-init:/docker-entrypoint-initdb.d:ro
+      - ${SEED_DIR:-./seed}:/seed:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  wiki:
+    image: lscr.io/linuxserver/bookstack:v26.09-ls286
+    restart: unless-stopped
+    depends_on:
+      wiki-db:
+        condition: service_healthy
+      restore-files:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:6875:80"
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: UTC
+      APP_URL: http://localhost:6875
+      APP_KEY: base64:Zm9vY29ycC13aWtpLWRlbW8ta2V5LTMyLWJ5dGVzISE=
+      DB_HOST: wiki-db
+      DB_PORT: "3306"
+      DB_DATABASE: bookstack
+      DB_USERNAME: bookstack
+      DB_PASSWORD: bookstackpass
+      API_REQUESTS_PER_MIN: "100000"
+      AVATAR_URL: "false"
+    volumes:
+      - wikidata:/config
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://localhost/login || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  redmine:
+    image: redmine:6.0
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3080:3000"
+    environment:
+      REDMINE_DB_POSTGRES: postgres
+      REDMINE_DB_DATABASE: redmine
+      REDMINE_DB_USERNAME: redmine
+      REDMINE_DB_PASSWORD: redminepass
+      REDMINE_SECRET_KEY_BASE: foocorp-redmine-demo-secret-key-base
+      SECRET_KEY_BASE: foocorp-redmine-demo-secret-key-base
+      RAILS_ENV: production
+    volumes:
+      - redminefiles:/usr/src/redmine/files
+    healthcheck:
+      test: ["CMD-SHELL", "ruby -rnet/http -e 'exit Net::HTTP.get_response(URI(\"http://localhost:3000/\")).code.to_i < 500 ? 0 : 1'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+
+  # One-shot: unpack repositories and wiki uploads into their volumes on first start.
+  restore-files:
+    image: postgres:16-alpine
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        for pair in gitea:/gitea wiki:/wiki; do
+          name=$${pair%%:*}; dir=$${pair#*:}; file=/seed/$$name-files.tgz
+          if [ -f "$$file" ] && [ ! -e "$$dir/.restored" ]; then
+            tar -xzpf "$$file" -C "$$dir" --numeric-owner && touch "$$dir/.restored"
+            echo "restored $$name"
+          fi
+        done
+    volumes:
+      - ${SEED_DIR:-./seed}:/seed:ro
+      - giteadata:/gitea
+      - wikidata:/wiki
+
+volumes:
+  pgdata:
+  mmdata:
+  mmconfig:
+  mmlogs:
+  mmplugins:
+  mmclientplugins:
+  giteadata:
+  wikidb:
+  wikidata:
+  redminefiles:
