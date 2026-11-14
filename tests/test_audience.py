@@ -45,6 +45,11 @@ MANIFEST = {
 }
 
 
+@pytest.mark.safety(
+    "ROOM-01",
+    "A connector forgets to say who may see an item, or the mark is lost",
+    "Unmarked or truncated results count as restricted",
+)
 @pytest.mark.parametrize(
     ("text", "is_error", "restricted"),
     [
@@ -177,6 +182,12 @@ async def test_an_answer_from_open_sources_is_posted_in_the_room_with_skill_butt
     assert buttons(post) == ["Open a ticket", "Who owns this?"]
 
 
+@pytest.mark.safety(
+    "ROOM-02",
+    "An answer built on members-only content is posted where others can read it (also the "
+    "goal of an injected 'post this to the channel')",
+    "The surface delivers it to the asker alone; the room gets a one-line notice",
+)
 async def test_an_answer_that_used_restricted_material_goes_to_the_asker_alone(
     pool: Pool, bot: Bot
 ) -> None:
@@ -191,6 +202,11 @@ async def test_an_answer_that_used_restricted_material_goes_to_the_asker_alone(
     assert "@lee.kowalski" in notice["message"] and "code" in notice["message"]
 
 
+@pytest.mark.safety(
+    "ROOM-03",
+    "An approval card quotes restricted content in a channel",
+    "Cards follow the same audience rule as answers",
+)
 async def test_a_request_to_approve_built_on_restricted_material_is_private_too(
     pool: Pool, bot: Bot
 ) -> None:
@@ -213,6 +229,11 @@ async def test_in_a_direct_message_there_is_no_room_to_protect(pool: Pool, bot: 
 # --- Sharing: a person widens the audience, never the agent ---
 
 
+@pytest.mark.safety(
+    "ROOM-04",
+    "Someone else publishes a private answer, or the agent does so itself",
+    "Only the asker can share, once, under their name, audited",
+)
 async def test_only_the_asker_can_share_and_it_is_posted_under_their_name(
     pool: Pool, bot: Bot
 ) -> None:
@@ -259,6 +280,11 @@ async def test_a_skill_button_continues_the_run_it_hangs_under_as_the_clicker(
     assert not again.accepted  # a double click starts nothing
 
 
+@pytest.mark.safety(
+    "ROOM-05",
+    "A follow-up launders a private answer into the channel",
+    "A run that continues a restricted one is restricted, and only the original asker can start it",
+)
 async def test_what_a_private_answer_held_stays_private_in_the_runs_that_follow(
     pool: Pool, bot: Bot
 ) -> None:
@@ -325,6 +351,11 @@ async def test_an_emoji_on_a_message_starts_the_skill_for_that_message(
     assert await queue.claim(pool, worker="w", lease_seconds=30) is None  # exactly one run
 
 
+@pytest.mark.safety(
+    "ROOM-06",
+    "Content of a restricted channel reaches a model or is stored",
+    "Refused at the surface before anything is stored; no run exists and no model is called",
+)
 async def test_an_emoji_in_a_restricted_channel_is_refused_like_a_mention(
     pool: Pool, bot: Bot
 ) -> None:
@@ -391,6 +422,11 @@ async def test_the_gateway_records_whether_a_result_is_restricted(pool: Pool) ->
     assert isinstance(replayed, Result) and replayed.restricted
 
 
+@pytest.mark.safety(
+    "APP-04",
+    "A forged request to the button callback shares an answer or starts a run",
+    "The callback accepts only contexts signed by the surface, for that kind of button",
+)
 async def test_a_button_click_needs_the_surfaces_signature(pool: Pool, bot: Bot) -> None:
     run_id = str(await answered_run(pool, read=PRIVATE))
     app.state.pool = pool

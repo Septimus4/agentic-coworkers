@@ -49,6 +49,11 @@ async def _system(
     return RESULT, False
 
 
+@pytest.mark.safety(
+    "TEL-01",
+    "Questions, arguments, results or names leak into telemetry, which is widely readable",
+    "Spans carry identifiers, action names, decisions and counts only",
+)
 async def test_one_request_is_one_trace_without_content(
     pool: Pool, spans: InMemorySpanExporter
 ) -> None:

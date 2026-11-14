@@ -101,6 +101,11 @@ async def test_a_browser_without_a_session_is_sent_to_the_idp(call: Call) -> Non
     assert response.headers["location"] == "/auth/login?next=/agents"
 
 
+@pytest.mark.safety(
+    "CON-01",
+    "A page on another site makes a signed-in person's browser change something",
+    "Every change needs the session's CSRF token; the session cookie is SameSite",
+)
 async def test_a_change_without_the_sessions_csrf_token_is_refused(call: Call, pool: Pool) -> None:
     response = await call(
         ADA,
@@ -133,6 +138,12 @@ async def test_only_the_agents_team_can_change_it(call: Call, pool: Pool) -> Non
     assert await scalar(pool, LIVE_VERSION) == 1
 
 
+@pytest.mark.safety(
+    "CON-02",
+    "One person changes what an agent does and puts it live alone",
+    "A version is published only by a second member of the team, never its author, never a "
+    "platform admin",
+)
 async def test_a_version_goes_live_only_when_a_second_team_member_approves(
     call: Call, pool: Pool
 ) -> None:
@@ -165,6 +176,11 @@ async def test_a_new_agent_is_a_draft_of_ones_own_team_invisible_to_others(
     assert "sre-helper" in (await call(DIEGO, "GET", "/agents")).text
 
 
+@pytest.mark.safety(
+    "CON-05",
+    "Nobody can stop an agent quickly",
+    "The owning team or a platform admin suspends it; every further action is refused",
+)
 async def test_suspending_is_open_to_the_team_and_admins_and_stops_every_action(
     call: Call, pool: Pool
 ) -> None:
@@ -186,6 +202,12 @@ async def test_suspending_is_open_to_the_team_and_admins_and_stops_every_action(
 # --- Sources: the owner decides, and never the person who asked ---
 
 
+@pytest.mark.safety(
+    "CON-03",
+    "A team gives its own agent access to another team's system",
+    "Access is decided by the source's owners and never by the requester, even one who is "
+    "also an owner",
+)
 async def test_access_is_granted_by_the_sources_team_not_by_the_requester(
     call: Call, pool: Pool
 ) -> None:
@@ -253,6 +275,12 @@ async def start_run(pool: Pool, venue: dict[str, Any], *, agent: str = "eng-onca
     return run_id
 
 
+@pytest.mark.safety(
+    "CON-04",
+    "The console becomes a way to read what an agent read with someone else's permissions",
+    "Run content is shown to the asker only; the team, auditors and admins see actions and "
+    "decisions",
+)
 async def test_what_was_said_is_shown_only_to_the_person_who_asked(call: Call, pool: Pool) -> None:
     run_id = await start_run(pool, {"surface": "mattermost", "channel_name": "eng-all"})
     await queue.save_steps(
@@ -327,6 +355,11 @@ def token_service(pool: Pool) -> TokenService:
     return TokenService(pool, PolicyEngine.from_dir(Path("policies")), issuer)
 
 
+@pytest.mark.safety(
+    "CON-06",
+    "An unreviewed draft agent is used on colleagues",
+    "A draft acts only in the console sandbox, as its own team's tester",
+)
 @pytest.mark.parametrize(
     ("status", "venue", "allowed"),
     [

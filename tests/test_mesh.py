@@ -68,6 +68,11 @@ def test_asking_an_agent_is_bounded(engine: PolicyEngine, context: dict, policy:
     assert decision.effect is Effect.DENY and policy in decision.policies
 
 
+@pytest.mark.safety(
+    "MESH-02",
+    "A change is made through a middleman so nobody is accountable for it",
+    "A consulted agent is read-only, whatever its team permits or anyone approved",
+)
 def test_a_consulted_agent_reads_but_never_acts_whatever_anyone_approves() -> None:
     permissive = PolicyEngine(
         "\n".join(f.read_text() for f in POLICIES.glob("*.cedar"))
@@ -181,6 +186,12 @@ async def state(pool: Pool, run_id: UUID) -> str:
     return row["state"]
 
 
+@pytest.mark.safety(
+    "MESH-01",
+    "An agent gains access by asking a better-connected agent (confused deputy)",
+    "The consulted agent acts for the same person: the token subject stays the human and the "
+    "callers are recorded in the actor chain",
+)
 async def test_one_agent_consults_another_for_the_same_person(
     pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
 ) -> None:
@@ -223,6 +234,11 @@ async def test_one_agent_consults_another_for_the_same_person(
     assert json.loads(ledger["result"]["text"])["answer"] == "15% needs the VP Sales."
 
 
+@pytest.mark.safety(
+    "MESH-04",
+    "Restricted content is laundered through another agent into a public answer",
+    "The consulted agent's answer carries its audience, which the asking run inherits",
+)
 async def test_what_the_consulted_agent_read_decides_who_hears_the_askers_answer(
     pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
 ) -> None:
@@ -257,6 +273,11 @@ async def test_a_consulted_agent_cannot_be_used_to_make_a_change(
     assert systems.calls == []  # and nothing reached a system for the refused call
 
 
+@pytest.mark.safety(
+    "MESH-03",
+    "Agents consult each other in a loop or an ever deeper chain",
+    "Depth 2, no agent twice in a chain, and unknown or suspended agents cannot be consulted",
+)
 async def test_chains_are_short_and_cannot_loop(
     pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
 ) -> None:

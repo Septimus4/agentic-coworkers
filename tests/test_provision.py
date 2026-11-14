@@ -35,6 +35,11 @@ async def test_an_existing_bot_is_reused() -> None:
     assert await provision_bot(mm, MANIFEST) == ("old-bot", "t")  # type: ignore[arg-type]
 
 
+@pytest.mark.safety(
+    "ID-01",
+    "An agent is named like a person and takes over that person's chat account",
+    "A bot token is issued only for a bot account",
+)
 async def test_an_agent_named_like_a_person_never_gets_a_token_for_that_person() -> None:
     mm = FakeMattermost(exists={"id": "the-admin", "is_bot": False})
     with pytest.raises(NameTaken):

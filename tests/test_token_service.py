@@ -70,6 +70,11 @@ async def test_read_is_granted_with_a_token_for_that_user_and_action(
     )
 
 
+@pytest.mark.safety(
+    "STS-01",
+    "An agent changes something without anyone agreeing",
+    "Writes are `ask` by default: no token until the named approver decides",
+)
 async def test_write_needs_a_human_and_issues_nothing(pool: Pool, service: TokenService) -> None:
     run_id = await running_run(pool)
     grant = await service.request(run_id, "c1", "tickets.create", ARGS)
@@ -100,6 +105,11 @@ async def test_approval_covers_only_the_exact_arguments(pool: Pool, service: Tok
     assert isinstance(await service.request(run_id, "c1", "tickets.create", ARGS), NeedsApproval)
 
 
+@pytest.mark.safety(
+    "STS-02",
+    "A forbidden action is approved by a well-meaning human",
+    "Deny is final; approval does not apply",
+)
 async def test_forbidden_action_is_denied_even_if_approved(
     pool: Pool, service: TokenService
 ) -> None:
@@ -109,6 +119,12 @@ async def test_forbidden_action_is_denied_even_if_approved(
     assert "platform.ceiling.no-delete" in grant.reason
 
 
+@pytest.mark.safety(
+    "STS-03",
+    "A run from a restricted venue reaches a source",
+    "The venue floor denies every action; the venue is read from the platform's records, not "
+    "from the worker",
+)
 async def test_restricted_venue_gets_no_token(pool: Pool, service: TokenService) -> None:
     run_id = await running_run(pool, restricted=True)
     grant = await service.request(run_id, "c1", "tickets.search", {"query": "vpn"})
@@ -116,6 +132,12 @@ async def test_restricted_venue_gets_no_token(pool: Pool, service: TokenService)
     assert "platform.floor.restricted-venue" in grant.reason
 
 
+@pytest.mark.safety(
+    "STS-04",
+    "A misbehaving agent keeps working after it is suspended or its access is revoked",
+    "Every action is decided afresh from current records, so suspension and revocation apply "
+    "to the next action",
+)
 @pytest.mark.parametrize(
     "sql",
     [
@@ -136,11 +158,21 @@ async def test_suspension_and_revocation_stop_issuance_at_once(
     assert isinstance(await service.request(run_id, "c2", "tickets.search", {"query": "a"}), Denied)
 
 
+@pytest.mark.safety(
+    "STS-05",
+    "An agent uses a source its team was never granted",
+    "No live grant, no token",
+)
 async def test_source_without_a_grant_is_denied(pool: Pool, service: TokenService) -> None:
     run_id = await running_run(pool)
     assert isinstance(await service.request(run_id, "c1", "code.owners", {"service": "x"}), Denied)
 
 
+@pytest.mark.safety(
+    "STS-06",
+    "A worker asks for tokens for a run that is over or not its own",
+    "Tokens are issued only for a run that is currently running",
+)
 async def test_a_finished_run_cannot_obtain_tokens(pool: Pool, service: TokenService) -> None:
     run_id = await running_run(pool)
     await queue.finish(pool, run_id, worker="w", usage={})
@@ -170,6 +202,11 @@ async def test_a_standing_approval_covers_only_the_person_who_gave_it(
     assert isinstance(asked, NeedsApproval) and asked.approver == "ada.lopez"
 
 
+@pytest.mark.safety(
+    "AUD-01",
+    "Someone edits or removes audit events",
+    "Each event commits to the one before it; verification finds the first altered row",
+)
 async def test_every_decision_is_audited_and_the_chain_detects_tampering(
     pool: Pool, service: TokenService
 ) -> None:

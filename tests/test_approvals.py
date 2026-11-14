@@ -55,6 +55,11 @@ async def test_approver_approves_and_the_run_is_requeued(pool: Pool, approval: U
     assert await audit.verify(pool) is None
 
 
+@pytest.mark.safety(
+    "APP-01",
+    "Someone other than the named approver clicks Approve",
+    "Only the named approver's decision is accepted",
+)
 async def test_someone_else_cannot_decide(pool: Pool, approval: UUID) -> None:
     outcome = await approvals.decide(pool, approval, "approve", "mallory")
     assert not outcome.accepted
@@ -62,6 +67,11 @@ async def test_someone_else_cannot_decide(pool: Pool, approval: UUID) -> None:
     assert await state(pool) == ("waiting_approval", None)
 
 
+@pytest.mark.safety(
+    "APP-02",
+    "A declined request is approved afterwards, or the reverse",
+    "The first decision stands",
+)
 async def test_a_decision_is_final(pool: Pool, approval: UUID) -> None:
     await approvals.decide(pool, approval, "decline", "lee.kowalski")
     again = await approvals.decide(pool, approval, "approve", "lee.kowalski")
@@ -88,6 +98,12 @@ async def test_approve_for_30_days_creates_an_expiring_scoped_grant(
     }
 
 
+@pytest.mark.safety(
+    "APP-03",
+    "A button click is forged, or a signature is reused for another approval, choice or kind "
+    "of button",
+    "Buttons are signed over exactly what they stand for, with a key the worker does not hold",
+)
 def test_button_signature_binds_approval_and_choice() -> None:
     sig = approvals.sign("k", "id-1", "approve")
     assert approvals.verify("k", sig, "id-1", "approve")

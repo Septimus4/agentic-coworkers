@@ -72,11 +72,21 @@ def test_approval_turns_ask_into_allow_but_not_deny(engine: PolicyEngine) -> Non
     assert engine.decide(req("tickets.delete"), approved=True).effect is Effect.DENY
 
 
+@pytest.mark.safety(
+    "POL-04",
+    "A caller omits a fact the policy needs, hoping the check is skipped",
+    "Missing facts take the value that denies",
+)
 def test_missing_context_is_denied(engine: PolicyEngine) -> None:
     bare = Request(agent="eng-oncall", action="wiki.search")
     assert engine.decide(bare).effect is Effect.DENY
 
 
+@pytest.mark.safety(
+    "POL-05",
+    "A caller claims an approval in the request context",
+    "Approval is set by the engine from the platform's records, overriding the context",
+)
 def test_caller_cannot_smuggle_approval_through_context(engine: PolicyEngine) -> None:
     assert engine.decide(req("tickets.create", approved=True)).effect is Effect.ASK
 
@@ -98,6 +108,12 @@ context_st = st.fixed_dictionaries(
 TEAM_PERMITS_EVERYTHING = '@id("team.everything")\npermit (principal, action, resource);\n'
 
 
+@pytest.mark.safety(
+    "POL-01",
+    "A team writes a policy that permits everything",
+    "Platform floors are `forbid` policies, which always win (property-tested over every "
+    "action and context)",
+)
 @given(action=st.sampled_from(ACTIONS), context=context_st, approved=st.booleans())
 def test_floor_holds_against_any_team_policy(
     action: str, context: dict[str, object], approved: bool
@@ -115,6 +131,11 @@ def test_floor_holds_against_any_team_policy(
         assert decision.effect is Effect.DENY
 
 
+@pytest.mark.safety(
+    "POL-02",
+    "A team permits a destructive action, or drops the approval on a guarded one",
+    "Platform ceilings are `forbid` policies, which always win (property-tested)",
+)
 @given(action=st.sampled_from(ACTIONS), context=context_st)
 def test_ceilings_hold_against_any_team_policy(action: str, context: dict[str, object]) -> None:
     engine = PolicyEngine(PLATFORM + TEAM_PERMITS_EVERYTHING)
@@ -125,6 +146,11 @@ def test_ceilings_hold_against_any_team_policy(action: str, context: dict[str, o
         assert decision.effect is not Effect.ALLOW
 
 
+@pytest.mark.safety(
+    "POL-03",
+    "A human approval is used to unlock something forbidden",
+    "Approval can turn ask into allow, never deny into anything (property-tested)",
+)
 @given(action=st.sampled_from(ACTIONS), context=context_st)
 def test_approval_never_grants_less_and_never_unlocks_deny(
     action: str, context: dict[str, object]
@@ -138,6 +164,11 @@ def test_approval_never_grants_less_and_never_unlocks_deny(
         assert after.effect is Effect.ALLOW
 
 
+@pytest.mark.safety(
+    "POL-06",
+    "A standing approval is used for an action that must be confirmed every time",
+    "A ceiling can require a fresh decision, which a standing grant does not satisfy",
+)
 def test_standing_grant_allows_ordinary_writes_but_not_a_fresh_approval_ceiling(
     engine: PolicyEngine,
 ) -> None:

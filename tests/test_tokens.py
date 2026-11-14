@@ -53,6 +53,11 @@ def test_delegation_chain_is_preserved(issuer: TokenIssuer, verifier: TokenVerif
     assert verifier.verify(token).actors == ("agent:deal-desk", "agent:foo")
 
 
+@pytest.mark.safety(
+    "TOK-01",
+    "A token obtained for one system is replayed against another",
+    "Each connector accepts only tokens whose audience is itself",
+)
 def test_token_for_another_connector_is_rejected(
     issuer: TokenIssuer, verifier: TokenVerifier
 ) -> None:
@@ -60,11 +65,21 @@ def test_token_for_another_connector_is_rejected(
         verifier.verify(mint(issuer, audience="http://connectors/code"))
 
 
+@pytest.mark.safety(
+    "TOK-02",
+    "A token for a read is used to perform a write on the same system",
+    "A token names one action; the connector checks it on every tool",
+)
 def test_token_for_another_action_is_rejected(issuer: TokenIssuer, verifier: TokenVerifier) -> None:
     with pytest.raises(TokenError, match="tickets.create"):
         verifier.authorize(mint(issuer), action="tickets.close", arguments=ARGS)
 
 
+@pytest.mark.safety(
+    "TOK-03",
+    "A token is used with arguments other than the ones that were decided",
+    "The token carries a hash of the arguments; the connector recomputes it",
+)
 def test_changed_arguments_are_rejected(issuer: TokenIssuer, verifier: TokenVerifier) -> None:
     with pytest.raises(TokenError, match="arguments differ"):
         verifier.authorize(
@@ -72,11 +87,21 @@ def test_changed_arguments_are_rejected(issuer: TokenIssuer, verifier: TokenVeri
         )
 
 
+@pytest.mark.safety(
+    "TOK-04",
+    "A captured token is used later",
+    "Tokens live for two minutes",
+)
 def test_expired_token_is_rejected(issuer: TokenIssuer, verifier: TokenVerifier) -> None:
     with pytest.raises(TokenError):
         verifier.verify(mint(issuer, ttl_seconds=-1))
 
 
+@pytest.mark.safety(
+    "TOK-05",
+    "Someone mints their own token",
+    "Connectors verify the signature against the token service's published keys only",
+)
 def test_token_from_another_issuer_key_is_rejected(verifier: TokenVerifier) -> None:
     rogue = TokenIssuer(ECKey.generate_key("P-256", parameters={"kid": "k1"}), ISSUER)
     with pytest.raises(TokenError):
@@ -89,6 +114,11 @@ def test_garbage_is_rejected(verifier: TokenVerifier, garbage: str) -> None:
         verifier.verify(garbage)
 
 
+@pytest.mark.safety(
+    "TOK-06",
+    "The signing key leaks through the key endpoint",
+    "Only the public half is published",
+)
 def test_jwks_never_exposes_the_private_key(issuer: TokenIssuer) -> None:
     assert all("d" not in key for key in issuer.jwks()["keys"])
 
