@@ -1,0 +1,155 @@
+"""Worker: ``python -m coworkers.worker``. Claims runs and executes the agent loop.
+
+A worker holds no credential for chat or for any source system. It reads and writes the
+platform database, calls the model, and asks the token service for a token per action.
+Run as many as the queue needs; they coordinate only through the database.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import socket
+from typing import Any
+
+from psycopg.rows import DictRow
+from psycopg.types.json import Jsonb
+
+from coworkers.agent.gateway import ActionGateway
+from coworkers.agent.loop import run_loop
+from coworkers.agent.prompt import system_prompt
+from coworkers.config import Settings, get_settings
+from coworkers.model import ChatCompletionsModel, Message, Model, ToolSpec
+from coworkers.model.base import from_wire, to_wire
+from coworkers.store import queue
+from coworkers.store.db import Pool, apply_schema, open_pool
+from coworkers.sts.http import HttpTokenClient
+
+log = logging.getLogger("coworkers.worker")
+WORKER = f"{socket.gethostname()}-{os.getpid()}"
+
+EXHAUSTED = "I ran out of steps before finishing. Try a narrower question."
+FAILED = "Something went wrong on my side and I could not finish. The team has the details."
+
+
+async def tools_for(pool: Pool, agent_id: str) -> list[ToolSpec]:
+    """Tools of every source the agent holds a live grant for."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT s.id, s.manifest FROM sources s WHERE EXISTS (SELECT 1 FROM grants g WHERE "
+            "g.source_id = s.id AND g.agent_id = %s AND g.action IS NULL AND g.approved_by IS NOT "
+            "NULL AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now()))",
+            (agent_id,),
+        )
+        sources = await cur.fetchall()
+    return [
+        ToolSpec(f"{s['id']}.{t['name']}", t["description"], t["parameters"])
+        for s in sources
+        for t in s["manifest"].get("tools", [])
+    ]
+
+
+def first_messages(manifest: dict[str, Any], run: DictRow) -> list[Message]:
+    thread = run["input"].get("thread") or []
+    context = "".join(f"{m['by']}: {m['text']}\n" for m in thread)
+    channel = run["venue"].get("channel_name") or "a direct message"
+    user = (
+        f"Earlier in this thread (#{channel}):\n{context}\n" if context else ""
+    ) + f"{run['principal']} asks in #{channel}:\n{run['input'].get('text', '')}"
+    return [Message("system", system_prompt(manifest, run["principal"])), Message("user", user)]
+
+
+async def handle(
+    pool: Pool, settings: Settings, model: Model, gateway: ActionGateway, run: DictRow
+) -> None:
+    run_id = run["id"]
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT manifest FROM agent_versions WHERE agent_id = %s AND version = %s",
+            (run["agent_id"], run["agent_version"]),
+        )
+        row = await cur.fetchone()
+    assert row is not None
+    saved = await queue.load_steps(pool, run_id)
+    messages = [from_wire(m) for m in saved] or first_messages(row["manifest"], run)
+
+    result = await run_loop(
+        model,
+        gateway,
+        run_id,
+        messages,
+        await tools_for(pool, run["agent_id"]),
+        max_steps=settings.run_max_steps,
+    )
+    await queue.save_steps(pool, run_id, [to_wire(m) for m in result.messages])
+    usage = {"input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens}
+
+    if result.status == "suspended":
+        for pending in result.pending:
+            text = (
+                f"@{pending.approver} I need your approval for `{pending.call.name}`:\n"
+                f"```json\n{_pretty(pending.call.arguments)}\n```"
+            )
+            await _outbox(pool, run_id, "approval", text)
+        await queue.suspend(pool, run_id, worker=WORKER)
+        return
+    await _outbox(pool, run_id, "reply", result.answer if result.status == "done" else EXHAUSTED)
+    await queue.finish(pool, run_id, worker=WORKER, usage=usage)
+
+
+def _pretty(arguments: Any) -> str:
+    import json
+
+    return json.dumps(arguments, indent=2, ensure_ascii=False)
+
+
+async def _outbox(pool: Pool, run_id: Any, kind: str, text: str) -> None:
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, %s, %s)",
+            (run_id, kind, Jsonb({"text": text})),
+        )
+
+
+async def _keep_lease(pool: Pool, run_id: Any, lease: int) -> None:
+    while await queue.heartbeat(pool, run_id, worker=WORKER, lease_seconds=lease):
+        await asyncio.sleep(lease / 3)
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    settings = get_settings()
+    if not settings.openai_api_key:
+        raise SystemExit("OPENAI_API_KEY is not set; the worker needs a model endpoint")
+    pool = await open_pool(settings.database_url)
+    await apply_schema(pool)
+    model = ChatCompletionsModel(
+        model=settings.model_default,
+        base_url=settings.openai_base_url,
+        api_key=settings.openai_api_key,
+    )
+    gateway = ActionGateway(pool, HttpTokenClient(settings.api_url, settings.service_secret))
+    log.info("worker %s up, model %s", WORKER, settings.model_default)
+    while True:
+        run = await queue.claim(pool, worker=WORKER, lease_seconds=settings.run_lease_seconds)
+        if run is None:
+            await asyncio.sleep(0.5)
+            continue
+        log.info("run %s for %s by %s", run["id"], run["agent_id"], run["principal"])
+        lease = asyncio.create_task(_keep_lease(pool, run["id"], settings.run_lease_seconds))
+        try:
+            await handle(pool, settings, model, gateway, run)
+        except Exception as exc:
+            log.exception("run %s failed", run["id"])
+            await _outbox(pool, run["id"], "reply", FAILED)
+            await queue.finish(pool, run["id"], worker=WORKER, usage={}, error=repr(exc)[:500])
+        finally:
+            lease.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await lease
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
