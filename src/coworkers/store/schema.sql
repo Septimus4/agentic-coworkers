@@ -188,3 +188,20 @@ CREATE INDEX IF NOT EXISTS runs_by_agent ON runs (agent_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS audit_by_run ON audit_events (run_id);
 CREATE INDEX IF NOT EXISTS outbox_by_run ON outbox (run_id);
 CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (approver) WHERE decision IS NULL;
+
+-- The directory's search index: one vector per live agent, so that agents can be found by
+-- meaning. Derived from the published version by whichever worker searches first, and safe
+-- to empty: it is rebuilt on the next search. Plain arrays and an exact comparison: at
+-- hundreds of agents that takes milliseconds. Beyond tens of thousands, pgvector.
+CREATE TABLE IF NOT EXISTS agent_index (
+    agent_id  text PRIMARY KEY REFERENCES agents(id),
+    version   int  NOT NULL,                      -- the published version it was made from
+    model     text NOT NULL,                      -- the embedding model: vectors of another are not compared
+    embedding real[] NOT NULL
+);
+
+CREATE OR REPLACE FUNCTION cosine(a real[], b real[]) RETURNS float8
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT sum(x * y) / NULLIF(sqrt(sum(x * x)) * sqrt(sum(y * y)), 0)
+    FROM unnest(a, b) AS t(x, y)
+$$;

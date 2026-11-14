@@ -48,7 +48,7 @@ src/coworkers/
   policy/        Cedar decision engine (allow / ask / deny); a team's choices as policies
   sts/           delegation tokens, token service, HTTP client for workers
   store/         schema.sql, run queue, audit log
-  model/         Model interface, chat-completions adapter, scripted model
+  model/         Model interface, chat-completions adapter, embeddings, scripted model
   agent/         loop, action gateway, system prompt, context budget
   connectors/    MCP servers: tickets (Redmine), code (Gitea), wiki (BookStack)
   surface/       Mattermost surface: intake, venue floor, outbox delivery
@@ -210,6 +210,11 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   `venue.surface = "agent"`, never posts to chat and cannot write. `agents.find` is the same
   kind of action: the token service decides it and answers it from the registry. A consulted
   agent's reply that starts with `QUESTION:` is handed over as a question, not an answer.
+- **Agents are found by words and by meaning** (`mesh.directory`). The vectors live in
+  `agent_index` as plain arrays, written by workers at search time. The embedding client is
+  `None` with the stand-in model: every caller must work without it. Tests use a stand-in
+  embedder (`Meanings` in `tests/test_mesh.py`), never a provider. Do not index content of
+  the sources on the platform: they are searched in place, as the asker.
 - **Context is a budget.** Before every model call the loop clears old results to fit
   `RUN_CONTEXT_TOKENS` (`agent/context.py`). Do not add a model-written summary of results
   (untrusted text would re-enter in the model's voice), and never decide who may hear an

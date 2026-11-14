@@ -29,6 +29,7 @@ from coworkers.agent.prompt import system_prompt
 from coworkers.config import Settings, get_settings
 from coworkers.model import ChatCompletionsModel, Message, Model, ScriptedModel, ToolSpec
 from coworkers.model.base import from_wire, to_wire
+from coworkers.model.embed import Embedder, OpenAIEmbedder
 from coworkers.model.scripted import rule_based
 from coworkers.policy import team
 from coworkers.store import queue
@@ -42,7 +43,9 @@ EXHAUSTED = "I ran out of steps before finishing. Try a narrower question."
 FAILED = "Something went wrong on my side and I could not finish. The team has the details."
 
 
-async def tools_for(pool: Pool, run: DictRow, manifest: Mapping[str, Any]) -> list[ToolSpec]:
+async def tools_for(
+    pool: Pool, run: DictRow, manifest: Mapping[str, Any], embedder: Embedder | None = None
+) -> list[ToolSpec]:
     """Tools of every source the agent holds a live grant for, plus the other agents, minus
     what its team turned off (policy would refuse those anyway; the model need not see them)."""
     agent_id = run["agent_id"]
@@ -55,8 +58,9 @@ async def tools_for(pool: Pool, run: DictRow, manifest: Mapping[str, Any]) -> li
             (agent_id,),
         )
         sources = await cur.fetchall()
-        # Not the whole directory: the agents that fit this question best.
-        others, total = await mesh.directory(conn, run, str(run["input"].get("text", "")))
+    # Not the whole directory: the agents that fit this question best.
+    question = str(run["input"].get("text", ""))
+    others, total = await mesh.directory(pool, run, question, embedder=embedder)
     tools = [
         ToolSpec(f"{s['id']}.{t['name']}", t["description"], t["parameters"])
         for s in sources
@@ -183,7 +187,7 @@ async def handle(
         gateway,
         run_id,
         messages,
-        await tools_for(pool, run, manifest),
+        await tools_for(pool, run, manifest, gateway.embedder),
         max_steps=step_limit(settings, manifest),
         context_tokens=settings.run_context_tokens,
         checkpoint=save,
@@ -250,6 +254,19 @@ def models(settings: Settings) -> ModelFor:
     return lambda alias: named(settings.model_aliases.get(alias, settings.model_default))
 
 
+def embedder(settings: Settings) -> Embedder | None:
+    """The model that finds agents by meaning. None with the stand-in model, or when no
+    embedding model is set: the directory is then matched by words only."""
+    if settings.model_default == "scripted" or not settings.embedding_model:
+        return None
+    return OpenAIEmbedder(
+        model=settings.embedding_model,
+        dimensions=settings.embedding_dimensions,
+        base_url=settings.openai_base_url,
+        api_key=settings.secret("openai_api_key"),
+    )
+
+
 async def _keep_lease(pool: Pool, run_id: Any, lease: int) -> None:
     while await queue.heartbeat(pool, run_id, worker=WORKER, lease_seconds=lease):
         await asyncio.sleep(lease / 3)
@@ -264,7 +281,9 @@ async def main() -> None:
     pool = await open_pool(settings.secret("database_url"))
     await apply_schema(pool)
     gateway = ActionGateway(
-        pool, HttpTokenClient(settings.api_url, settings.secret("service_secret"))
+        pool,
+        HttpTokenClient(settings.api_url, settings.secret("service_secret")),
+        embedder=embedder(settings),
     )
     log.info(
         "worker %s up, model %s, %d runs at a time",

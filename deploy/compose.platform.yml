@@ -192,6 +192,7 @@ services:
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
       SCRIPTED_DELAY_MS: ${SCRIPTED_DELAY_MS:-0}
       RUN_CONTEXT_TOKENS: ${RUN_CONTEXT_TOKENS:-16000}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL-text-embedding-3-small}  # empty: find agents by words only
     depends_on:
       api: {condition: service_healthy}
       sync: {condition: service_completed_successfully}

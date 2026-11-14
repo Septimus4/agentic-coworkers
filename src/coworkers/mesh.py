@@ -16,8 +16,9 @@ action ledger, exactly where a connector's result would be.
 
 With hundreds of agents the directory does not fit in a prompt, and should not. An agent is
 shown the few that fit the question best and finds the others with ``agents.find``, an
-action like any other. Matching is by words (Postgres full-text search): it finds "billing"
-and "discount", and is blind to synonyms.
+action like any other. Agents are matched by words and by meaning, and the two rankings are
+merged (see ``directory``). Meaning needs an embedding model; without one, or when it does
+not answer, words alone are used.
 
 A consulted agent may answer with one question instead (``QUESTION: ...``) when it lacks a
 fact only the asker has. That ends its run: the asking agent answers by consulting it again,
@@ -27,6 +28,7 @@ under the same cap of four, or puts the question to the person. Nothing waits ha
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -39,9 +41,12 @@ from psycopg.types.json import Jsonb
 
 from coworkers import telemetry
 from coworkers.audience import RESTRICTED_RUN
+from coworkers.model.embed import Embedder
 from coworkers.policy import Decision, Effect, PolicyEngine, Request, team
 from coworkers.store import audit
 from coworkers.store.db import Pool
+
+log = logging.getLogger("coworkers.mesh")
 
 ASK = "agents.ask"
 FIND = "agents.find"
@@ -49,18 +54,39 @@ MAX_DEPTH = 2
 SHOWN = 8  # agents described to a model at once; with more, the rest are found by search
 QUESTION = "QUESTION:"  # how a consulted agent's reply starts when it asks instead of answering
 
-# Live agents a run could consult, the best match for some words first. ``|`` between the
-# words: an agent that fits any of them is a candidate, and one that fits more ranks higher.
+# Live agents a run could consult, the best match first. Two rankings, merged by reciprocal
+# rank (1 / (60 + position) from each, added up): by words, where an agent that has any of
+# the words is a candidate and one that has more ranks higher; and by meaning, the cosine
+# between the question's vector and the agent's. An agent found both ways comes first.
+_TEXT = (
+    "concat_ws(' ', a.id, a.home_channel, v.manifest->>'display_name', "
+    "v.manifest->>'description', jsonb_path_query_array(v.manifest, '$.skills[*].label')::text, "
+    "jsonb_path_query_array(v.manifest, '$.checks[*].ask')::text)"
+)
 _DIRECTORY = (
-    "SELECT a.id, a.home_channel, v.manifest->>'description' AS description, "
-    "count(*) OVER () AS total, ts_rank(to_tsvector('english', concat_ws(' ', a.id, "
-    "a.home_channel, v.manifest->>'display_name', v.manifest->>'description', "
-    "jsonb_path_query_array(v.manifest, '$.skills[*].label')::text)), q) AS rank "
+    "WITH live AS (SELECT a.id, a.home_channel, v.manifest->>'description' AS description, "  # noqa: S608
+    f"ts_rank(to_tsvector('english', {_TEXT}), q) AS words, "
+    "cosine(i.embedding, %(vector)s::real[]) AS meaning "
     "FROM agents a JOIN agent_versions v ON v.agent_id = a.id "
-    "AND v.version = a.published_version, "
-    "to_tsquery('english', replace(plainto_tsquery('english', %s)::text, '&', '|')) q "
-    "WHERE a.status = 'published' AND a.id <> %s AND NOT ('agent:' || a.id = ANY(%s)) "
-    "ORDER BY rank DESC, a.id LIMIT %s"
+    "AND v.version = a.published_version LEFT JOIN agent_index i ON i.agent_id = a.id "
+    "AND i.version = a.published_version AND i.model = %(model)s, "
+    "to_tsquery('english', replace(plainto_tsquery('english', %(about)s)::text, '&', '|')) q "
+    "WHERE a.status = 'published' AND a.id <> %(self)s "
+    "AND NOT ('agent:' || a.id = ANY(%(chain)s))), "
+    "ranked AS (SELECT *, count(*) OVER () AS total, "
+    "CASE WHEN words > 0 THEN rank() OVER (ORDER BY words DESC) END AS by_words, "
+    "CASE WHEN meaning IS NOT NULL THEN rank() OVER (ORDER BY meaning DESC NULLS LAST) END "
+    "AS by_meaning FROM live) "
+    "SELECT id, home_channel, description, total, words, meaning, "
+    "COALESCE(1.0 / (60 + by_words), 0) + COALESCE(1.0 / (60 + by_meaning), 0) AS score "
+    "FROM ranked ORDER BY score DESC, id LIMIT %(limit)s"
+)
+# Live agents whose vector is missing or was made from another version or model.
+_UNINDEXED = (
+    "SELECT a.id, a.published_version AS version, v.manifest FROM agents a "
+    "JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.published_version "
+    "WHERE a.status = 'published' AND NOT EXISTS (SELECT 1 FROM agent_index i WHERE "
+    "i.agent_id = a.id AND i.version = a.published_version AND i.model = %s) LIMIT 200"
 )
 
 
@@ -74,23 +100,103 @@ class Delegated:
 
 @dataclass(frozen=True)
 class Found:
-    """The directory was searched. There is nothing to call: this is the result."""
+    """Searching the directory was allowed. The worker runs the search: see ``search``."""
 
-    text: str
     decision_id: str
 
 
+def found_by(agent_id: str, manifest: Mapping[str, Any]) -> str:
+    """The text an agent is found by: its name, what it is for, its skills, and the
+    questions its team tests it with, which are examples of what people ask it."""
+    parts = [
+        manifest.get("display_name") or agent_id,
+        manifest.get("description") or "",
+        *(skill.get("label", "") for skill in manifest.get("skills") or []),
+        *(check.get("ask", "") for check in manifest.get("checks") or []),
+    ]
+    return "\n".join(str(part) for part in parts if part)[:2000]
+
+
+async def _vector(pool: Pool, embedder: Embedder, about: str, limit: int) -> list[float] | None:
+    """The question as a vector, after giving every live agent that lacks one its own.
+
+    The index keeps itself: an agent is embedded the first time someone searches after it
+    was published or changed, in the same provider call as the question. None when there
+    is nothing to rank, or when the provider does not answer: words alone will do then.
+    """
+    if not about.strip():
+        return None
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT count(*) AS n FROM agents WHERE status = 'published'")
+        live = await cur.fetchone()
+        if live is None or live["n"] <= limit + 1:
+            return None  # the whole directory is shown anyway
+        cur = await conn.execute(_UNINDEXED, (embedder.name,))
+        new = await cur.fetchall()
+    try:
+        vectors = await embedder.embed([*(found_by(a["id"], a["manifest"]) for a in new), about])
+    except Exception:  # noqa: BLE001 - finding an agent must not fail a run
+        log.warning("embedding failed; the directory is matched by words only", exc_info=True)
+        return None
+    async with pool.connection() as conn:
+        for agent, vector in zip(new, vectors, strict=False):
+            await conn.execute(
+                "INSERT INTO agent_index (agent_id, version, model, embedding) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (agent_id) DO UPDATE SET "
+                "version = EXCLUDED.version, model = EXCLUDED.model, "
+                "embedding = EXCLUDED.embedding",
+                (agent["id"], agent["version"], embedder.name, vector),
+            )
+    return vectors[-1]
+
+
 async def directory(
-    conn: AsyncConnection[DictRow], run: Mapping[str, Any], about: str, limit: int = SHOWN
+    pool: Pool,
+    run: Mapping[str, Any],
+    about: str,
+    *,
+    limit: int = SHOWN,
+    embedder: Embedder | None = None,
 ) -> tuple[list[DictRow], int]:
     """The live agents this run could consult, best match for ``about`` first (then by
     name), and how many there are in all. Never the agent itself or one that is waiting on
     it: those could not be consulted anyway."""
-    cur = await conn.execute(
-        _DIRECTORY, (about[:2000], run["agent_id"], list(run["actor_chain"]), limit)
-    )
-    rows = await cur.fetchall()
+    vector = await _vector(pool, embedder, about, limit) if embedder else None
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            _DIRECTORY,
+            {
+                "about": about[:2000],
+                "vector": vector,
+                "model": embedder.name if embedder else "",
+                "self": run["agent_id"],
+                "chain": list(run["actor_chain"]),
+                "limit": limit,
+            },
+        )
+        rows = await cur.fetchall()
     return rows, (rows[0]["total"] if rows else 0)
+
+
+async def search(pool: Pool, run_id: UUID, query: str, embedder: Embedder | None) -> str:
+    """What ``agents.find`` returns: the agents that match, as a result the model reads."""
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT agent_id, actor_chain FROM runs WHERE id = %s", (run_id,))
+        run = await cur.fetchone()
+    assert run is not None
+    rows, total = await directory(pool, run, query, embedder=embedder)
+    matches = [
+        {"agent": r["id"], "channel": r["home_channel"], "description": r["description"] or ""}
+        for r in rows
+        if r["words"] > 0 or r["meaning"] is not None
+    ]
+    found: dict[str, Any] = {"agents": matches, "searched": total}
+    if not matches:
+        found["note"] = "No agent matches these words. Try other words, or say that none fits."
+    elif rows[0]["meaning"] is not None:
+        found["note"] = "The closest first. If none of them is for this, say that none fits."
+    # Every employee can open the directory in the console, so it restricts no answer.
+    return json.dumps({**found, "audience": "everyone"}, indent=2)
 
 
 async def _decide(
@@ -161,23 +267,11 @@ async def find(
     call_id: str,
     arguments: Mapping[str, Any],
 ) -> Found | str:
-    """Decide and run a search of the directory. Returns the matches, or why it was refused."""
+    """Decide whether this run may search the directory. Returns why not, if not."""
     decision, decision_id = await _decide(
         conn, engine, run, FIND, "directory", active=active, call_id=call_id
     )
-    if decision.effect is not Effect.ALLOW:
-        return decision.reason
-    rows, total = await directory(conn, run, str(arguments.get("query", "")))
-    matches = [
-        {"agent": r["id"], "channel": r["home_channel"], "description": r["description"] or ""}
-        for r in rows
-        if r["rank"] > 0
-    ]
-    found: dict[str, Any] = {"agents": matches, "searched": total}
-    if not matches:
-        found["note"] = "No agent matches these words. Try other words, or say that none fits."
-    # Every employee can open the directory in the console, so it restricts no answer.
-    return Found(json.dumps({**found, "audience": "everyone"}, indent=2), str(decision_id))
+    return Found(str(decision_id)) if decision.effect is Effect.ALLOW else decision.reason
 
 
 async def delegate(

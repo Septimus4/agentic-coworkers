@@ -19,8 +19,10 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
 from psycopg.types.json import Jsonb
 
+from coworkers import mesh
 from coworkers.mesh import Delegated, Found
 from coworkers.model import ToolCall
+from coworkers.model.embed import Embedder
 from coworkers.store import audit
 from coworkers.store.db import Pool
 from coworkers.sts import Denied, Granted, NeedsApproval, TokenClient, args_hash
@@ -95,10 +97,17 @@ async def mcp_call(
 
 
 class ActionGateway:
-    def __init__(self, pool: Pool, tokens: TokenClient, caller: Caller = mcp_call) -> None:
+    def __init__(
+        self,
+        pool: Pool,
+        tokens: TokenClient,
+        caller: Caller = mcp_call,
+        embedder: Embedder | None = None,
+    ) -> None:
         self._pool = pool
         self._tokens = tokens
         self._call = caller
+        self.embedder = embedder  # for finding agents by meaning; None: by words only
 
     async def execute(self, run_id: UUID, call: ToolCall) -> Outcome:
         with tracer.start_as_current_span(f"execute_tool {call.name}") as span:
@@ -130,8 +139,10 @@ class ActionGateway:
             return Pending(grant.approval_id, grant.approver, call)
         if isinstance(grant, Delegated):
             return Waiting(grant.agent, call)
-        if isinstance(grant, Found):  # the platform's own directory: nothing to call
-            return await self._record(run_id, call, grant.decision_id, grant.text, False)
+        if isinstance(grant, Found):  # the platform's own directory: no connector, no token
+            query = str(call.arguments.get("query", ""))
+            text = await mesh.search(self._pool, run_id, query, self.embedder)
+            return await self._record(run_id, call, grant.decision_id, text, False)
         return await self._perform(run_id, call, grant)
 
     async def _recorded(self, run_id: UUID, call_id: str) -> Result | None:

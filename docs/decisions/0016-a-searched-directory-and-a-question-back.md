@@ -35,5 +35,8 @@ one-line description becomes part of running an agent. After a question back, th
 agent starts again and reads its sources a second time: more tokens, no state. A question
 that reaches the person costs them one reply.
 
+**Later.** [Decision 0018](0018-agents-found-by-words-and-meaning.md) adds search by
+meaning, reversing alternative (1): words alone missed too much.
+
 **In production.** A stored search column with an index once there are thousands of agents;
 embeddings if word search proves too literal; per-team opt-out of being consulted.

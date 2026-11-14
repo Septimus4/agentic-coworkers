@@ -13,7 +13,7 @@ from coworkers.store import queue
 from coworkers.store.db import Pool
 
 MANIFEST = {"id": "eng-oncall", "home_channel": "team-eng-sre-core", "instructions": "Help."}
-NO_GATEWAY = cast(ActionGateway, None)  # these runs take no action
+NO_GATEWAY = ActionGateway(cast(Any, None), cast(Any, None))  # these runs take no action
 
 
 async def queued(pool: Pool) -> UUID:

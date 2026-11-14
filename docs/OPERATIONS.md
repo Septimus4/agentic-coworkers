@@ -64,6 +64,8 @@ Set in `.env` (or the environment of a service). Defaults are in `src/coworkers/
 | `SECRETS_DIR` | Directory with one file per secret, named after it (`service_secret`, …) | unset |
 | `PLATFORM_DB_PASSWORD` | Password of the platform database in Compose | `coworkers` |
 | `RUN_MAX_STEPS` | Model turns one run may take | `12` |
+| `EMBEDDING_MODEL` | Finds agents in the directory by meaning, on the same endpoint as the chat model. Empty: by words only | `text-embedding-3-small` |
+| `EMBEDDING_DIMENSIONS` | Size of the vectors asked for; `0` for the model's own | `256` |
 | `RUN_CONTEXT_TOKENS` | What one model call may hold. Older results are cleared to fit; keep it far below the model's window | `16000` |
 | `RUN_LEASE_SECONDS` | How long a worker may hold a run without renewing | `60` |
 | `SCRIPTED_DELAY_MS` | Latency the stand-in model simulates per call, for load tests | `0` |
@@ -172,7 +174,7 @@ the next action.
 | Worker logs connection errors to the model | Containers have no outbound route | `sysctl net.ipv4.ip_forward` must be `1` on the host |
 | Every action is refused | Token service cannot read its records, or a connector's grant ended | The run page lists the policy that refused |
 | An agent reads the same page twice in one run | The page was cleared from its conversation to fit the context budget | The run's page shows how many results were cleared; `RUN_CONTEXT_TOKENS` |
-| The front door says no agent fits | The right agent's one-line description does not use the words people ask with | The agent's page → **Change** → **What it is for** |
+| The front door says no agent fits | The right agent's one-line description says too little; or the worker logs "embedding failed" and agents are matched by words only | The agent's page → **Change** → **What it is for**; `scripts/compose.sh logs worker` |
 | A version cannot be approved | Its checks have not all passed for that version | The **Checks** table on the agent's page shows what the agent did per check |
 | A new agent has no bot | `provisioner` down, or the name belongs to a person | The agent's page shows the error |
 | Console sign-in loops or fails | Keycloak still starting, or realm not imported | `scripts/compose.sh logs keycloak` |

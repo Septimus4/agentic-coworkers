@@ -62,7 +62,7 @@ model obeys the injected instruction completely, and the platform still holds.
 | Configuration and secrets | Masked secrets with no defaults, read from the environment or mounted files; production settings checked at start; read-only, unprivileged containers | Tests; containers checked live | A vault integration; key rotation with overlap |
 | Model and provider agnostic | One small interface; an adapter for the chat-completions format that most providers accept; a scripted model for tests | Run with two models; CI runs the whole system with no provider | A Responses API adapter; native adapters; more than one alias |
 | Tooling and integration | Each source is a manifest plus an MCP server that verifies the token. Three are built: wiki, tickets, code. Other programs ask agents through a small API with an OpenAPI description, as a signed-in person | Connector tests against Foo's seeded systems and the API through a real sign-in, in CI | The platform as an MCP server for IDE assistants; event triggers; schedules |
-| Mesh of team agents | One agent can consult another: for the same person, read-only, at most two levels, four times per request; a front-door agent that finds the right team's agent. The directory is searched, not listed (eight agents shown, the rest by `agents.find`), and a consulted agent can ask one question back | Mesh tests with 34 agents; verified live with the real model, one trace across both agents | Search by meaning, not words; a token budget per chain |
+| Mesh of team agents | One agent can consult another: for the same person, read-only, at most two levels, four times per request; a front-door agent that finds the right team's agent. The directory is searched, not listed (eight agents shown, the rest by `agents.find`), by words and by meaning, and a consulted agent can ask one question back | Mesh tests with 34 agents; verified live with the real model, one trace across both agents | A token budget per chain; a measured search quality |
 | Context management | A budget per model call (16,000 tokens by default), far below any window; every input is bounded where it enters; old results are cleared to their titles, links and dates, never summarised by a model | Property tests; verified live with the budget forced to 3,000 tokens: three results cleared, every source still cited | A budget per run and per team; a tokenizer instead of an estimate; excerpts chosen for the question |
 | CI/CD | GitHub Actions: format, lint, types, tests, the safety gate; a second job builds the images, starts Foo's systems from the seed, and runs the connector tests and the end-to-end test | Green on a clean clone, about five minutes | No delivery: images are not published, scanned or deployed |
 | Evaluations and benchmarks | Safety suite as a hard gate; per-agent checks as a gate on publishing; a quality suite of 16 questions against the real model with a baseline; a load benchmark | Reports in the repo | The quality suite is too easy: both models tried scored 16 of 16 |
@@ -85,6 +85,7 @@ Each has a short record in [decisions/](decisions/) with the alternatives.
 | [A strict audience rule](decisions/0010-strict-audience-rule.md) | Nothing to keep in step, and never wrong in the unsafe direction | Most engineering answers arrive privately, one click from public |
 | [The mesh as runs for the same person](decisions/0011-mesh-as-runs-for-the-same-person.md) | Consulting another agent adds no access and no ability to act | Latency per hop; the consulted agent cannot propose a change |
 | [A searched directory, and a question back as an answer](decisions/0016-a-searched-directory-and-a-question-back.md) | The directory costs eight lines per model call however many agents exist; a question back needs no new state and no new cap | Word search misses synonyms; after a question back the consulted agent reads its sources again |
+| [Agents found by words and by meaning, in Postgres](decisions/0018-agents-found-by-words-and-meaning.md) | A question finds the right agent without sharing a word with its description; no new service, no extension, and it still works with no provider | A second model to depend on; an embedding call per model run once there are more than eight agents |
 | [A context budget kept by clearing](decisions/0017-a-context-budget-kept-by-clearing.md) | A model call has a known upper size; clearing costs no model call and cannot turn source text into instructions; citations survive | The text of early results is gone from the model's view and may be read again; sizes are estimates |
 | [Checks on the record, as a gate on publishing](decisions/0015-checks-on-the-record-as-a-publishing-gate.md) | A reviewer approves behaviour that was observed, not a text diff; grading on actions and decisions shows teammates nothing that was read in the runner's name | Checks cannot say whether an answer is right; each run costs model calls; a pass is one sample |
 
@@ -161,7 +162,8 @@ deployment. The residual risks are listed in [THREAT_MODEL.md](THREAT_MODEL.md).
 queue, the worker, delivery and the console's change handlers. It did not read the
 connectors, the mesh, skills, the provisioner or the console's pages in full. Test coverage
 was not measured. The checks feature was added after that review and was not part of it;
-neither were the directory search, the question back and the context budget. The quality
+neither were the directory search (by words and by meaning), the question back and the
+context budget. The quality
 suite (16 of 16 on two models) was run before the last changes to policy and prompt wording
 and before the context budget, and not again. The load benchmark was re-run and is unchanged.
 
@@ -198,10 +200,11 @@ and before the context budget, and not again. The load benchmark was re-run and 
 - **Additions after that day.** The per-agent checks
   ([decision 0015](decisions/0015-checks-on-the-record-as-a-publishing-gate.md)) were built
   by the AI assistant working unattended overnight into 15 November, from a one-line brief.
-  On 15 November I asked for three more, which it built that day: the searched directory and
+  On 15 November I asked for four more, which it built that day: the searched directory and
   the question back in the mesh
-  ([0016](decisions/0016-a-searched-directory-and-a-question-back.md)), and the context
-  budget ([0017](decisions/0017-a-context-budget-kept-by-clearing.md)).
+  ([0016](decisions/0016-a-searched-directory-and-a-question-back.md)), the context
+  budget ([0017](decisions/0017-a-context-budget-kept-by-clearing.md)), and search by meaning
+  ([0018](decisions/0018-agents-found-by-words-and-meaning.md)).
 - **What the speed cost.** I directed and checked the work but did not read every line. The
   review at the end found six real defects, one of them a security bug; the areas it did not
   cover are listed below.

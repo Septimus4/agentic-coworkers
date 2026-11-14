@@ -227,13 +227,39 @@ The asking run does not hold a worker while it waits: it parks like a run waitin
 and the answer is written into its action ledger exactly where a connector's result would be.
 
 **Finding the right agent among hundreds.** The directory is retrieved, not listed. An agent
-is shown the eight live agents that fit the question best: Postgres full-text search over
-name, description, channel and skills, where any word may match and more matches rank higher.
-When there are more than eight, it also gets `agents.find(query)` to search the rest in its
-own words. Searching is an action like any other: policy decides it, the audit log records
-it, the token service answers it from the registry. The cost in each model call is eight
-lines however many agents exist. Matching is by words, so it is blind to synonyms; the
-one-line description of an agent is what makes it findable.
+is shown the eight live agents that fit the question best. When there are more than eight,
+it also gets `agents.find(query)` to search the rest in its own words. Searching is an
+action like any other: policy decides it and the audit log records it; the worker then runs
+the search in the registry. The cost in each model call is eight lines however many agents
+exist.
+
+Agents are ranked two ways, and the rankings are merged:
+
+```mermaid
+flowchart LR
+  Q["Question, or the words<br/>given to agents.find"] --> W["By words<br/>Postgres full-text search:<br/>names, ids, exact terms"]
+  Q --> E["Embedding model"] --> M["By meaning<br/>cosine against one vector<br/>per live agent"]
+  W --> F["Merged by reciprocal rank:<br/>found both ways comes first"]
+  M --> F
+  F --> T["The eight best"]
+  P["Agent published or changed"] -.->|"embedded at the next search,<br/>in the same call as the question"| I[("agent_index")]
+  I --> M
+```
+
+| | By words | By meaning |
+|---|---|---|
+| Finds | "billing", "eng-oncall", the exact term | "I cannot reach internal sites remotely" → the VPN agent |
+| Made from | Name, channel, purpose, skills, the team's check questions | The same text, as one vector per agent (256 numbers) |
+| Needs | Nothing | An embedding model: one call of about 0.2 s per model run |
+| Without a provider | Works | Skipped: words alone |
+
+Both live in the platform's Postgres: a table of arrays and an SQL function, compared
+exactly (16 ms for 334 agents). The index keeps itself: a new or changed agent is embedded
+by the first search after it, so there is no publish hook and the model key stays in the
+worker. With eight agents or fewer the whole directory is shown and nothing is embedded.
+Sources (wiki, tickets, code) are not indexed by the platform: they keep their own search,
+run as the asker, because a copy of their content would need a copy of their permissions.
+See [decision 0018](decisions/0018-agents-found-by-words-and-meaning.md).
 
 **A question back.** A consulted agent that lacks one fact only the asker has replies with a
 question instead of guessing. That ends its run; nothing waits half-done.
@@ -279,7 +305,7 @@ and each thing that enters a call has a bound of its own.
 | Platform rules and the team's instructions | Fixed text; one agent, one job |
 | The thread the question was asked in | Its last 12 messages, at most 1,000 characters each |
 | Tool definitions | Only the sources the agent holds a grant for, minus what its team turned off |
-| The directory of other agents | The eight that fit the question; the rest by `agents.find` |
+| The directory of other agents | The eight that fit the question, by words and by meaning; the rest by `agents.find` |
 | A search result | Up to ten items with a 300-character excerpt each: the agent reads what it picks |
 | A page, a file, a ticket | Capped by the connector (8,000 and 6,000 characters), then at 12,000 by the gateway |
 | What a consulted agent read | Stays in that agent's run: the asker's conversation holds its answer only |
@@ -632,6 +658,7 @@ erDiagram
   runs ||--o{ approvals : "human decisions"
   runs ||--o{ actions : "idempotency ledger"
   runs ||--o{ outbox : "messages to deliver"
+  agents ||--o| agent_index : "search vector (derived)"
   audit_events }o--|| runs : references
 
   agents { text id PK
@@ -767,7 +794,7 @@ the tools of sources they hold a live grant for.
 | Documentation site (Docusaurus over `docs/`, served at `/help`, linked from the console) | Built; broken links fail the image build; checked by `scripts/smoke.py` |
 | Run reliability: one reply per run, conversation saved before each action, graceful worker stop, delivery retried when chat is down | Built, tested (`tests/test_worker.py`, `tests/test_loop.py`, `tests/test_queue.py`, `tests/test_audience.py`) |
 | Mesh: `agents.ask`, front door `@foo`, four seeded agents | Built, tested; verified live with the real model. Token budget per chain not built |
-| Mesh: directory search (`agents.find`) and a question back | Built, tested with 34 agents. A question back verified live through Mattermost with the real model, including the person answering in the thread. The search verified with the real model against the test database, not on the demo stack, which has five agents |
+| Mesh: directory search (`agents.find`) by words and by meaning, and a question back | Built, tested with 34 agents and a stand-in embedding model. A question back verified live through Mattermost with the real model, including the person answering in the thread. The search verified with the real chat and embedding models against the test database, not on the demo stack, which has five agents and so embeds nothing |
 | Context budget per model call, old results cleared | Built, tested (property tests); verified live with the real model and the budget forced to 3,000 tokens |
 | Workers handle several runs at once (`WORKER_CONCURRENCY`, default 4) | Built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |

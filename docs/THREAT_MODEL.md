@@ -153,6 +153,8 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
    exchange), so no admin credential exists.
 3. **Company content goes to the model provider.** Restricted channels never do, and the wiki
    account cannot see restricted books, but everything an agent reads for an answer does.
+   So does the text of a question, a second time, to the same provider's embedding endpoint
+   when the directory of agents is ranked by meaning; nothing an agent read is embedded.
    Production: a contract with zero retention and a fixed region, or a model Foo hosts; the
    endpoint is one setting.
 4. **Stored conversations are never deleted.** `run_steps` keeps what was asked and read, to

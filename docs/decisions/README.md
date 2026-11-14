@@ -23,3 +23,4 @@ old ones, supersede them.
 | [0015](0015-checks-on-the-record-as-a-publishing-gate.md) | An agent's checks assert on the record, change nothing, and gate publishing |
 | [0016](0016-a-searched-directory-and-a-question-back.md) | The mesh at scale: the directory is searched, and a question back is an answer |
 | [0017](0017-a-context-budget-kept-by-clearing.md) | A context budget per model call, kept by clearing old results |
+| [0018](0018-agents-found-by-words-and-meaning.md) | Agents are found by words and by meaning, in the Postgres we already run |

@@ -423,9 +423,9 @@ async def test_the_directory_search_finds_only_live_agents_and_says_when_nothing
     await queue.claim(pool, worker="w", lease_seconds=30)
 
     async def search(call_id: str, query: str) -> dict[str, Any]:
-        found = await service.request(parent, call_id, "agents.find", {"query": query})
-        assert isinstance(found, mesh.Found)
-        return json.loads(found.text)
+        allowed = await service.request(parent, call_id, "agents.find", {"query": query})
+        assert isinstance(allowed, mesh.Found)
+        return json.loads(await mesh.search(pool, parent, query, None))
 
     vpn = await search("f1", "VPN")
     assert [a["agent"] for a in vpn["agents"]] == ["vpn-help"]  # not the draft, not the suspended
@@ -505,3 +505,147 @@ async def test_a_consulted_agent_may_ask_one_thing_back_instead_of_answering(
         )
         assert await cur.fetchone() == {"n": 2}
     assert await state(pool, parent) == "done"
+
+
+# --- Found by meaning as well as by words ---
+
+
+class Meanings:
+    """A stand-in embedding model: one dimension per subject, counting the words that belong
+    to it. Enough to tell "payslip" is about pay and "internal sites" about the network."""
+
+    SUBJECTS = (
+        ("vpn", "remote", "internal sites", "network", "laptop"),
+        ("payroll", "payslip", "salary", "wage", "expenses"),
+        ("team", "question"),
+    )
+
+    def __init__(self, name: str = "meanings") -> None:
+        self.name, self.calls, self.down = name, [], False
+
+    async def embed(self, texts: Any) -> list[list[float]]:
+        if self.down:
+            raise RuntimeError("the provider does not answer")
+        self.calls.append(list(texts))
+        return [
+            [float(sum(word in text.lower() for word in words)) for words in self.SUBJECTS] + [0.1]
+            for text in texts
+        ]
+
+
+async def asked(pool: Pool, text: str) -> dict[str, Any]:
+    await queue.enqueue(
+        pool,
+        agent_id="foo",
+        agent_version=1,
+        event_key=uuid4().hex,
+        principal="lee.kowalski",
+        venue={"surface": "mattermost", "channel_name": "town-square", "restricted": False},
+        input={"text": text},
+    )
+    run = await queue.claim(pool, worker="w", lease_seconds=30)
+    assert run is not None
+    return run
+
+
+def shown(tools: list[Any]) -> list[str]:
+    return [line.split(" ")[1] for line in tools[0].description.splitlines() if line[:2] == "- "]
+
+
+async def test_an_agent_is_found_by_meaning_when_no_word_matches(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    await many_agents(pool)
+    model = Meanings()
+    run = await asked(pool, "My home wifi works but I cannot reach internal sites remotely")
+
+    # No word of the question is in "VPN access, laptops and accounts".
+    assert "vpn-help" not in shown(await worker.tools_for(pool, run, {}))
+    assert shown(await worker.tools_for(pool, run, {}, model))[0] == "vpn-help"
+
+    async def find(query: str) -> dict[str, Any]:
+        return json.loads(await mesh.search(pool, run["id"], query, model))
+
+    pay = await find("my salary slip is wrong")
+    assert pay["agents"][0]["agent"] == "payroll-help" and "closest first" in pay["note"]
+    assert len(pay["agents"]) == mesh.SHOWN and pay["searched"] == 34
+    # As close in meaning to two agents, and a word of one: found both ways comes first.
+    both = [a["agent"] for a in (await find("payslips network"))["agents"]]
+    assert both[:2] == ["payroll-help", "vpn-help"]
+    listed = {a["agent"] for a in (await find("vpn"))["agents"]}
+    assert "vpn-help" in listed and not listed & {"foo", "vpn-draft", "vpn-old"}
+
+
+async def test_the_index_keeps_itself_and_search_survives_without_it(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    await many_agents(pool)
+    model = Meanings()
+    run = await asked(pool, "I cannot reach internal sites remotely")
+
+    async def first(embedder: Any) -> str:
+        return shown(await worker.tools_for(pool, run, {}, embedder))[0]
+
+    async def indexed() -> list[dict[str, Any]]:
+        async with pool.connection() as conn:
+            cur = await conn.execute("SELECT agent_id, version, model FROM agent_index")
+            return await cur.fetchall()
+
+    # The first search embeds every live agent with the question, in one call; the next, only
+    # the question.
+    assert await first(model) == "vpn-help"
+    assert len(model.calls[0]) == 35 + 1 and len(await indexed()) == 35
+    assert "vpn-help\nVPN access, laptops and accounts" in model.calls[0]
+    assert await first(model) == "vpn-help" and model.calls[1] == [run["input"]["text"]]
+
+    # A new version of one agent: only that one is embedded again.
+    async with pool.connection() as conn:
+        manifest = {"id": "vpn-help", "home_channel": "t", "description": "Printers and badges"}
+        await conn.execute(
+            "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
+            "VALUES ('vpn-help', 2, %s, 'sam')",
+            (Jsonb(manifest),),
+        )
+        await conn.execute("UPDATE agents SET published_version = 2 WHERE id = 'vpn-help'")
+    await first(model)
+    assert model.calls[2] == ["vpn-help\nPrinters and badges", run["input"]["text"]]
+    assert {"agent_id": "vpn-help", "version": 2, "model": "meanings"} in await indexed()
+
+    # Another embedding model: its vectors replace the old ones, which are never compared.
+    other = Meanings("another-model")
+    await first(other)
+    assert len(other.calls[0]) == 36 and {row["model"] for row in await indexed()} == {other.name}
+
+    # The provider does not answer: the run goes on, matching by words.
+    model.down = True
+    found = json.loads(await mesh.search(pool, run["id"], "payroll deadline", model))
+    assert [a["agent"] for a in found["agents"]] == ["payroll-help"]
+
+
+async def test_a_small_directory_is_shown_whole_and_nothing_is_embedded(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    model = Meanings()
+    run = await asked(pool, "I cannot reach internal sites remotely")
+    tools = await worker.tools_for(pool, run, {}, model)
+    assert [t.name for t in tools] == ["agents.ask"] and shown(tools) == ["deal-desk", "eng-oncall"]
+    assert model.calls == []
+
+
+async def test_an_agent_is_found_by_its_name_purpose_skills_and_test_questions(pool: Pool) -> None:
+    manifest = {
+        "display_name": "Eng on-call",
+        "description": "Who owns what",
+        "skills": [{"id": "ticket", "label": "Open a ticket", "prompt": "long instructions"}],
+        "checks": [{"ask": "who owns billing?", "expect": ["uses code.owners"]}],
+        "instructions": "never part of the directory",
+    }
+    assert mesh.found_by("eng-oncall", manifest) == (
+        "Eng on-call\nWho owns what\nOpen a ticket\nwho owns billing?"
+    )
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT cosine('{1,0}', '{2,0}') AS same, cosine('{1,0}', '{0,3}') AS apart, "
+            "cosine('{0,0}', '{1,1}') AS nothing"
+        )
+        assert await cur.fetchone() == {"same": 1.0, "apart": 0.0, "nothing": None}

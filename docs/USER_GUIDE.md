@@ -114,8 +114,9 @@ Anyone on a team can set one up. Nobody has to write a prompt or touch Mattermos
 
 On the agent's page, **Change** opens:
 
-- **What it is for.** One sentence, shown in the directory. Other agents find yours by the
-  words in it, so use the words people ask with ("VPN", "payslip", "discount").
+- **What it is for.** One sentence, shown in the directory. Other agents find yours by it,
+  by its skills and by the questions in its checks: by their meaning as well as their words,
+  so say plainly what people can ask it.
 - **Channels.** Open channels it joins, besides your team channel. It is never added to
   private channels.
 - **Skills.** One per line: `label | emoji | what to do`. The emoji is optional. Each becomes
