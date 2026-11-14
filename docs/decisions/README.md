@@ -13,3 +13,5 @@ old ones, supersede them.
 | [0005](0005-openai-compatible-model-api.md) | OpenAI-compatible chat API behind our own interface |
 | [0006](0006-credential-free-worker.md) | Workers hold no chat or source credentials |
 | [0007](0007-own-agent-loop.md) | Our own agent loop instead of a framework |
+| [0008](0008-console-roles-from-idp-groups.md) | Console roles come from IdP groups; console rules are plain code |
+| [0009](0009-drafts-act-only-in-the-sandbox.md) | A draft agent can act, but only in the console sandbox |

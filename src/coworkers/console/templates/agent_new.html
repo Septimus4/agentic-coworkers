@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}New agent{% endblock %}
+{% block content %}
+<h1>New agent</h1>
+<p class="lead">Pick a starting point, name it, choose what it may read. You can adjust everything afterwards. It goes live when a second member of the team approves it.</p>
+<form method="post" action="/agents">{{ csrf() }}
+  <label>Starting point</label>
+  <div class="choices">
+    {% for key, t in agent_templates.items() %}
+    <label class="choice"><input type="radio" name="template" value="{{ key }}" {{ 'checked' if loop.first }}
+        data-sources="{{ t.sources|join(',') }}"><div><b>{{ t.name }}</b><span>{{ t.summary }}</span></div></label>
+    {% endfor %}
+  </div>
+  <label for="agent_id">Name <span class="hint">how people mention it in chat, for example <span class="mono">@billing-helper</span></span></label>
+  <input type="text" id="agent_id" name="agent_id" required pattern="[a-z][a-z0-9\-]{2,21}" placeholder="billing-helper" style="max-width:320px">
+  <label for="team">Team <span class="hint">the team that owns it and answers for it</span></label>
+  <select id="team" name="team" style="max-width:320px">{% for t in user.teams|sort %}<option>{{ t }}</option>{% endfor %}</select>
+  <label>Sources <span class="hint">each one becomes a request to the team that owns it</span></label>
+  <div class="choices">
+    {% for s in sources %}
+    <label class="choice"><input type="checkbox" name="sources" value="{{ s.id }}"><div><b>{{ s.id }}</b>
+      <span>{{ s.manifest.identity }} · owned by {{ s.owner }}</span></div></label>
+    {% endfor %}
+  </div>
+  <p class="row" style="margin-top:24px"><button class="primary">Create draft</button> <a href="/agents">Cancel</a></p>
+</form>
+<script src="/static/console.js" defer></script>
+{% endblock %}

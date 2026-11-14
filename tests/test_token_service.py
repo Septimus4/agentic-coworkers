@@ -37,13 +37,15 @@ async def service(pool: Pool, issuer: TokenIssuer) -> TokenService:
     return TokenService(pool, PolicyEngine.from_dir(Path("policies")), issuer)
 
 
-async def running_run(pool: Pool, *, restricted: bool = False) -> UUID:
+async def running_run(
+    pool: Pool, *, restricted: bool = False, principal: str = "lee.kowalski"
+) -> UUID:
     run_id = await queue.enqueue(
         pool,
         agent_id="eng-oncall",
         agent_version=1,
         event_key=uuid4().hex,
-        principal="lee.kowalski",
+        principal=principal,
         venue={"channel": "eng-all", "restricted": restricted},
         input={"text": "x"},
     )
@@ -145,15 +147,27 @@ async def test_a_finished_run_cannot_obtain_tokens(pool: Pool, service: TokenSer
     assert isinstance(await service.request(run_id, "c1", "tickets.search", {"query": "a"}), Denied)
 
 
-async def test_standing_grant_allows_without_asking(pool: Pool, service: TokenService) -> None:
+@pytest.mark.safety(
+    "APP-05",
+    "One person's 'allow for 30 days' lets the agent change things in someone else's name "
+    "without asking them",
+    "A standing approval covers only runs in the name of the person who gave it",
+)
+async def test_a_standing_approval_covers_only_the_person_who_gave_it(
+    pool: Pool, service: TokenService
+) -> None:
     async with pool.connection() as conn:
         await conn.execute(
             "INSERT INTO grants (agent_id, source_id, action, requested_by, approved_by, "
-            "expires_at) VALUES ('eng-oncall', 'tickets', 'tickets.create', 'lee.kowalski', "
-            "'sam.owner', now() + interval '30 days')"
+            "expires_at) VALUES ('eng-oncall', 'tickets', 'tickets.create', 'agent:eng-oncall', "
+            "'lee.kowalski', now() + interval '30 days')"
         )
-    run_id = await running_run(pool)
-    assert isinstance(await service.request(run_id, "c1", "tickets.create", ARGS), Granted)
+    mine = await running_run(pool)
+    assert isinstance(await service.request(mine, "c1", "tickets.create", ARGS), Granted)
+
+    theirs = await running_run(pool, principal="ada.lopez")
+    asked = await service.request(theirs, "c1", "tickets.create", ARGS)
+    assert isinstance(asked, NeedsApproval) and asked.approver == "ada.lopez"
 
 
 async def test_every_decision_is_audited_and_the_chain_detects_tampering(

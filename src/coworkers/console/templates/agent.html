@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}{{ manifest.display_name or agent.id }}{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>{{ manifest.display_name or agent.id }} {{ chip(agent.status, 'live' if agent.status == 'published' else agent.status) }}</h1>
+    <p class="lead">{{ manifest.description }}</p>
+  </div>
+  <div class="actions">
+    {% if can.edit %}<a class="button" href="/agents/{{ agent.id }}/edit">Change</a>{% endif %}
+    {% if can.suspend %}
+    <form method="post" action="/agents/{{ agent.id }}/status">{{ csrf() }}<input type="hidden" name="to" value="suspended">
+      <button class="danger" title="Stops it listening and refuses every action, at once">Suspend</button></form>
+    {% endif %}
+    {% if can.resume %}
+    <form method="post" action="/agents/{{ agent.id }}/status">{{ csrf() }}<input type="hidden" name="to" value="published">
+      <button class="primary">Resume</button></form>
+    {% endif %}
+  </div>
+</div>
+
+{% if agent.provision_error %}
+<div class="flash">{{ agent.provision_error }}</div>
+{% elif agent.status == 'published' and not agent.bot_user_id %}
+<div class="flash" hx-get="/agents/{{ agent.id }}" hx-trigger="load delay:3s" hx-target="body">Setting up its account in Mattermost. This takes a few seconds.</div>
+{% endif %}
+
+{% if pending %}
+<div class="panel">
+  <strong>Version {{ pending.version }} is waiting for a second person.</strong>
+  <span class="muted">Written by {{ pending.created_by }}, {{ pending.created_at|ago }}.
+  {% if agent.published_version %}Version {{ agent.published_version }} stays live until then.{% else %}The agent is not live yet.{% endif %}</span>
+  <div class="row" style="margin-top:10px">
+    {% if can.approve %}
+    <form method="post" action="/agents/{{ agent.id }}/versions/{{ pending.version }}/approve">{{ csrf() }}
+      <button class="primary">Approve and publish version {{ pending.version }}</button></form>
+    {% elif pending.created_by == user.username %}
+    <span class="hint">You wrote it, so another member of {{ agent.home_channel }} has to approve it.</span>
+    {% else %}
+    <span class="hint">Only members of {{ agent.home_channel }} can approve it.</span>
+    {% endif %}
+  </div>
+  <details style="margin-top:10px"><summary>Instructions in version {{ pending.version }}</summary><pre>{{ pending.manifest.instructions }}</pre></details>
+</div>
+{% endif %}
+
+<h2>About</h2>
+<div class="panel">
+  <dl class="facts">
+    <dt>Mention</dt><dd><span class="mono">@{{ agent.id }}</span>{% if agent.status == 'published' %} · <a href="{{ chat_url }}">open Mattermost</a>{% endif %}</dd>
+    <dt>Team</dt><dd>{{ agent.home_channel }}</dd>
+    <dt>Sponsor</dt><dd>{{ agent.sponsor }}</dd>
+    <dt>Channels</dt><dd>{{ (manifest.channels or [])|join(', ') or 'Only its team channel and direct messages' }}</dd>
+    <dt>Live version</dt><dd>{{ agent.published_version or 'none' }}</dd>
+    <dt>Last used</dt><dd>{{ agent.last_run|ago }}</dd>
+  </dl>
+  <details style="margin-top:12px"><summary>Instructions{% if agent.published_version %} (version {{ agent.version }}){% endif %}</summary><pre>{{ manifest.instructions }}</pre></details>
+</div>
+
+<h2>What it may do</h2>
+<p class="lead small">Decided by policy for every single action, not by the model. The platform sets the ceiling; a person approves what is marked so.</p>
+{% if permissions %}
+<table>
+  <tr><th>Action</th><th>What it does</th><th>Rule</th><th>Decided by</th></tr>
+  {% for p in permissions %}
+  <tr>
+    <td class="mono">{{ p.action }}</td>
+    <td>{{ p.description }}</td>
+    <td>{{ chip(p.effect, p.effect|effect) }}{% if p.standing %} <span class="hint">standing approval</span>{% endif %}</td>
+    <td class="mono small muted">{{ p.policies|join(', ') or 'no policy permits it' }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<div class="empty">No access yet, so it can only talk. Ask for access to a source below.</div>
+{% endif %}
+
+<h2>Access to sources</h2>
+{% if grants %}
+<table>
+  <tr><th>Source</th><th>Scope</th><th>State</th><th>Asked by</th><th>Decided by</th><th>Expires</th><th></th></tr>
+  {% for g in grants %}
+  <tr>
+    <td><a href="/sources#{{ g.source_id }}">{{ g.source_id }}</a> <span class="hint">{{ g.owner }}</span></td>
+    <td>{% if g.action %}<span class="mono">{{ g.action }}</span> without asking, for {{ g.approved_by }}{% else %}use the source{% endif %}</td>
+    <td>{{ chip('approved' if g.live else 'pending', 'active' if g.live else 'waiting for ' ~ g.owner) }}</td>
+    <td>{{ g.requested_by }}</td>
+    <td>{{ g.approved_by or '' }}</td>
+    <td>{{ g.expires_at|ago if g.expires_at else ('never' if g.live else '') }}</td>
+    <td>{% if can.revoke(g) %}<form method="post" action="/grants/{{ g.id }}/revoke">{{ csrf() }}<button class="link">{{ 'End' if g.live else 'Withdraw' }}</button></form>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<div class="empty">This agent has no access to any source.</div>
+{% endif %}
+{% if can.request and requestable %}
+<form class="row" method="post" action="/agents/{{ agent.id }}/grants" style="margin-top:10px">{{ csrf() }}
+  <select name="source_id" style="width:auto">{% for s in requestable %}<option value="{{ s.id }}">{{ s.id }} (owned by {{ s.owner }})</option>{% endfor %}</select>
+  <input type="text" name="note" placeholder="Why does it need this? The owners will read it." maxlength="500">
+  <button>Ask for access</button>
+</form>
+{% endif %}
+
+{% if can.sandbox %}
+<h2>Try it</h2>
+<p class="lead small">Runs version {{ latest.version }} here, as you, with the access above. Nothing is posted to chat; writes still ask you first.</p>
+<form class="row" hx-post="/agents/{{ agent.id }}/sandbox" hx-target="#sandbox" hx-swap="innerHTML">
+  <input type="hidden" name="version" value="{{ latest.version }}">
+  <input type="text" name="question" placeholder="Ask it something, for example: who owns billing?" required>
+  <button class="primary">Ask</button>
+</form>
+<div id="sandbox" style="margin-top:12px"></div>
+{% endif %}
+
+<h2>Versions</h2>
+<table>
+  <tr><th>Version</th><th>Written by</th><th>Approved by</th><th>When</th><th></th></tr>
+  {% for v in versions %}
+  <tr>
+    <td>{{ v.version }}</td>
+    <td>{{ v.created_by }}</td>
+    <td>{{ v.approved_by or '' }}</td>
+    <td>{{ v.created_at|ago }}</td>
+    <td>{% if v.version == agent.published_version %}{{ chip('published', 'live') }}{% elif not v.approved_by and v.version == latest.version %}{{ chip('pending', 'waiting') }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h2>Recent runs</h2>
+{% if runs %}
+<table>
+  <tr><th>When</th><th>Asked by</th><th>Where</th><th>State</th><th class="num">Tokens</th><th></th></tr>
+  {% for r in runs %}
+  <tr>
+    <td>{{ r.created_at|ago }}</td>
+    <td>{{ r.principal }}</td>
+    <td>{{ ('#' ~ r.venue.channel_name) if r.venue.channel_name else r.venue.surface }}</td>
+    <td>{{ chip(r.state) }}</td>
+    <td class="num">{{ (r.usage.input_tokens or 0) + (r.usage.output_tokens or 0) }}</td>
+    <td><a href="/runs/{{ r.id }}">Open</a></td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="small"><a href="/runs?agent={{ agent.id }}">All runs of this agent</a></p>
+{% else %}
+<div class="empty">No runs yet.</div>
+{% endif %}
+{% endblock %}

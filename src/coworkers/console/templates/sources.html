@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}Sources{% endblock %}
+{% block content %}
+<h1>Sources</h1>
+<p class="lead">The systems agents can use. Each has an owning team that decides who gets access, and for how long.</p>
+{% for s in sources %}
+<h2 id="{{ s.id }}">{{ s.id }} <span class="hint">owned by {{ s.owner }}</span></h2>
+<div class="panel">
+  <dl class="facts">
+    <dt>Identity</dt><dd>{% if s.manifest.identity == 'as-user' %}Acts as the person who asked, so that person's own permissions apply{% else %}A read-only service account; restricted content is invisible to it{% endif %}</dd>
+    <dt>Data class</dt><dd>{{ s.manifest.data_class }}</dd>
+    <dt>Actions</dt><dd>{% for t in s.manifest.tools %}<span class="mono">{{ t.name }}</span>{% if t.name not in s.manifest.read_actions %} <span class="hint">(writes)</span>{% endif %}{{ ', ' if not loop.last }}{% endfor %}</dd>
+    <dt>Last checked</dt><dd>{{ chip('done' if s.healthy else 'failed', 'reachable' if s.healthy else 'unreachable') }} {{ s.checked_at|ago }}</dd>
+  </dl>
+</div>
+{% if s.grants %}
+<table style="margin-top:10px">
+  <tr><th>Agent</th><th>Scope</th><th>State</th><th>Asked by</th><th>Decided by</th><th>Expires</th><th></th></tr>
+  {% for g in s.grants %}
+  <tr>
+    <td><a href="/agents/{{ g.agent_id }}">{{ g.agent_id }}</a> <span class="hint">{{ g.home_channel }}</span></td>
+    <td>{% if g.action %}<span class="mono">{{ g.action }}</span> without asking{% else %}use the source{% endif %}</td>
+    <td>{{ chip('approved' if g.live else 'pending', 'active' if g.live else 'waiting') }}</td>
+    <td>{{ g.requested_by }}</td>
+    <td>{{ g.approved_by or '' }}</td>
+    <td>{{ g.expires_at|ago if g.expires_at else ('never' if g.live else '') }}</td>
+    <td>{% if g.can_revoke %}<form method="post" action="/grants/{{ g.id }}/revoke">{{ csrf() }}<button class="link">End</button></form>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="muted small">No agent has access.</p>
+{% endif %}
+{% endfor %}
+{% endblock %}

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}Waiting for you{% endblock %}
+{% block content %}
+<h1>Waiting for you</h1>
+<p class="lead">Decisions only you, or your team, can make.</p>
+
+<h2>Actions in your name</h2>
+{% for a in items.actions %}
+<div class="panel">
+  <div class="row"><strong class="mono">{{ a.action }}</strong> <span class="muted">asked by <a href="/agents/{{ a.agent_id }}">{{ a.agent_id }}</a> {{ a.created_at|ago }}</span> <a class="small" href="/runs/{{ a.run_id }}">Open run</a></div>
+  <pre>{{ a.arguments|pretty }}</pre>
+  <form class="row" method="post" action="/approvals/{{ a.id }}">{{ csrf() }}
+    <button class="primary" name="choice" value="approve">Approve</button>
+    <button name="choice" value="approve_30d">Approve, and allow for 30 days</button>
+    <button class="danger" name="choice" value="decline">Decline</button>
+  </form>
+</div>
+{% else %}<div class="empty">No agent is waiting for your approval.</div>{% endfor %}
+
+<h2>Access to your team's sources</h2>
+{% for g in items.grants %}
+<div class="panel">
+  <div class="row"><strong><a href="/agents/{{ g.agent_id }}">{{ g.agent_id }}</a></strong> <span class="muted">of {{ g.home_channel }} asks to use</span> <strong>{{ g.source_id }}</strong> <span class="muted">· asked by {{ g.requested_by }} {{ g.created_at|ago }}</span></div>
+  {% if g.note %}<p>“{{ g.note }}”</p>{% endif %}
+  <form class="row" method="post" action="/grants/{{ g.id }}/decide">{{ csrf() }}
+    <select name="days" style="width:auto"><option value="30">for 30 days</option><option value="90" selected>for 90 days</option><option value="365">for a year</option></select>
+    <button class="primary" name="choice" value="approve">Approve</button>
+    <button class="danger" name="choice" value="decline">Decline</button>
+  </form>
+</div>
+{% else %}<div class="empty">No access requests for sources your teams own.</div>{% endfor %}
+
+<h2>Agent changes to review</h2>
+{% for v in items.versions %}
+<div class="panel row">
+  <strong><a href="/agents/{{ v.agent_id }}">{{ v.agent_id }}</a></strong> <span class="muted">version {{ v.version }} by {{ v.created_by }}, {{ v.created_at|ago }}</span>
+  <a class="button" href="/agents/{{ v.agent_id }}">Review</a>
+</div>
+{% else %}<div class="empty">No changes from your teammates to review.</div>{% endfor %}
+{% endblock %}

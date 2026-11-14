@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}Runs{% endblock %}
+{% block content %}
+<h1>Runs</h1>
+<p class="lead">{% if user.is_admin or user.is_auditor %}Every run on the platform.{% else %}Your own runs, and the runs of your teams' agents.{% endif %} What was said is shown only to the person who asked.</p>
+<form class="row filters" method="get" action="/runs">
+  <input type="text" name="agent" value="{{ agent }}" placeholder="Agent" style="max-width:200px;flex:none">
+  <select name="state">
+    <option value="">Any state</option>
+    {% for s in ('queued', 'running', 'waiting_approval', 'done', 'failed') %}<option value="{{ s }}" {{ 'selected' if s == state }}>{{ s|replace('_', ' ') }}</option>{% endfor %}
+  </select>
+  <label class="row" style="margin:0;font-weight:400"><input type="checkbox" name="mine" value="true" {{ 'checked' if mine }}> Asked by me</label>
+  <button>Filter</button>
+</form>
+{% if runs %}
+<table>
+  <tr><th>When</th><th>Agent</th><th>Asked by</th><th>Where</th><th>State</th><th class="num">Tokens</th><th></th></tr>
+  {% for r in runs %}
+  <tr>
+    <td>{{ r.created_at|ago }}</td>
+    <td><a href="/agents/{{ r.agent_id }}">{{ r.agent_id }}</a></td>
+    <td>{{ r.principal }}</td>
+    <td>{{ ('#' ~ r.venue.channel_name) if r.venue.channel_name else r.venue.surface }}</td>
+    <td>{{ chip(r.state) }}</td>
+    <td class="num">{{ (r.usage.input_tokens or 0) + (r.usage.output_tokens or 0) }}</td>
+    <td><a href="/runs/{{ r.id }}">Open</a></td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<div class="empty">No runs match.</div>
+{% endif %}
+{% endblock %}

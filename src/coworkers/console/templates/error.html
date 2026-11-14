@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="lead">{{ message }}</p>
+<p><a class="button" href="/agents">Back to agents</a></p>
+{% endblock %}

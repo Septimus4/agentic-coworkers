@@ -59,7 +59,7 @@ async def decide(pool: Pool, approval_id: UUID, choice: Choice, user: str) -> Ou
             (decision, user, approval_id),
         )
         if choice == "approve_30d":
-            # A standing grant: scoped to this agent and action, expiring, revocable.
+            # A standing grant: this person's, for this agent and action, expiring, revocable.
             await conn.execute(
                 "INSERT INTO grants (agent_id, source_id, action, requested_by, approved_by, "
                 "expires_at) VALUES (%s, %s, %s, %s, %s, now() + make_interval(days => %s))",

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}Audit{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Audit log</h1>
+    <p class="lead">Append-only. Each event commits to the one before it, so a removed or edited row breaks the chain. Events hold references and hashes, never message content.</p>
+  </div>
+  <div class="actions"><button hx-get="/audit/verify" hx-target="#chain">Verify chain</button></div>
+</div>
+<p id="chain" class="small muted">Not verified in this session.</p>
+<form class="row filters" method="get" action="/audit">
+  <select name="kind"><option value="">Any event</option>{% for k in kinds %}<option value="{{ k.kind }}" {{ 'selected' if k.kind == kind }}>{{ k.kind }} ({{ k.n }})</option>{% endfor %}</select>
+  <input type="text" name="agent" value="{{ agent }}" placeholder="Agent" style="max-width:180px;flex:none">
+  <input type="text" name="principal" value="{{ principal }}" placeholder="Person" style="max-width:180px;flex:none">
+  <button>Filter</button>
+</form>
+<table>
+  <tr><th class="num">#</th><th>When</th><th>Event</th><th>Person</th><th>Agent</th><th>Detail</th><th>Hash</th></tr>
+  {% for e in events %}
+  <tr>
+    <td class="num">{{ e.seq }}</td>
+    <td class="small">{{ e.at.strftime('%d %b %H:%M:%S') }}</td>
+    <td>{{ e.kind }}</td>
+    <td>{{ e.principal or '' }}</td>
+    <td>{% if e.agent_id %}<a href="/agents/{{ e.agent_id }}">{{ e.agent_id }}</a>{% endif %}</td>
+    <td class="mono small">{% for k, v in e.detail.items() if v is not none and k not in ('args_sha256', 'decision_id', 'call_id', 'approval_id', 'grant_id') %}{{ k }}={{ v if v is string else v|tojson }} {% endfor %}{% if e.run_id %}<a href="/runs/{{ e.run_id }}">run</a>{% endif %}</td>
+    <td class="mono small muted" title="{{ e.hash }}">{{ e.hash[:10] }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

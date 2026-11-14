@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}Change {{ agent.id }}{% endblock %}
+{% block content %}
+<h1>Change {{ manifest.display_name or agent.id }}</h1>
+<p class="lead">Saving creates a new version. The live version keeps running until a second member of {{ agent.home_channel }} approves the new one.</p>
+<form method="post" action="/agents/{{ agent.id }}/versions">{{ csrf() }}
+  <label for="display_name">Display name</label>
+  <input type="text" id="display_name" name="display_name" value="{{ manifest.display_name }}" maxlength="64" required style="max-width:420px">
+  <label for="description">What it is for <span class="hint">one sentence, shown in the directory</span></label>
+  <input type="text" id="description" name="description" value="{{ manifest.description }}" maxlength="300" required>
+  <label for="channels">Channels <span class="hint">open channels it joins, besides its team channel</span></label>
+  <input type="text" id="channels" name="channels" value="{{ (manifest.channels or [])|join(', ') }}" placeholder="eng-all, incidents">
+  <label for="instructions">Instructions <span class="hint">the team's part. Platform rules on sources, citations and approvals are added automatically.</span></label>
+  <textarea id="instructions" name="instructions" required>{{ manifest.instructions }}</textarea>
+  <p class="row" style="margin-top:16px"><button class="primary">Save as new version</button> <a href="/agents/{{ agent.id }}">Cancel</a></p>
+</form>
+{% endblock %}

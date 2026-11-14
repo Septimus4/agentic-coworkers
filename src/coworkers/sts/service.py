@@ -88,7 +88,7 @@ class TokenService:
                     context={
                         "venue_restricted": bool(run["venue"].get("restricted", True)),
                         "data_class": source["manifest"].get("data_class", "restricted"),
-                        "agent_active": run["agent_status"] == "published",
+                        "agent_active": _active(run),
                         "grant_active": facts["access_grant"],
                     },
                 ),
@@ -185,6 +185,14 @@ class TokenService:
         return Denied(", ".join(policies))
 
 
+def _active(run: DictRow) -> bool:
+    """Live agents act anywhere. A draft acts only in the console sandbox, where its own team
+    tries it as themselves. Suspended and retired agents act nowhere."""
+    if run["agent_status"] == "published":
+        return True
+    return run["agent_status"] == "draft" and run["venue"].get("sandbox") is True
+
+
 async def _facts(
     conn: AsyncConnection[DictRow], run_id: UUID, source_id: str, action: str
 ) -> dict[str, Any] | None:
@@ -203,9 +211,11 @@ async def _facts(
         "AND (expires_at IS NULL OR expires_at > now())"
     )
     cur = await conn.execute(
-        f"SELECT bool_or(action IS NULL) AS access, bool_or(action = %s) AS standing "  # noqa: S608
+        # A standing approval is the word of one person: it covers runs in their name only.
+        "SELECT bool_or(action IS NULL) AS access, "  # noqa: S608
+        "bool_or(action = %s AND approved_by = %s) AS standing "
         f"FROM grants WHERE agent_id = %s AND source_id = %s AND {live}",
-        (action, run["agent_id"], source_id),
+        (action, run["principal"], run["agent_id"], source_id),
     )
     grants = await cur.fetchone()
     assert grants is not None

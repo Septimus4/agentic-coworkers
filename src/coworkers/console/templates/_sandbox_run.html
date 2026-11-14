@@ -1,0 +1,13 @@
+{% set finished = run.state in ('done', 'failed') %}
+<div class="panel" {% if not finished and run.state != 'waiting_approval' %}hx-get="/runs/{{ run.id }}/status" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <div class="row small muted">
+    <span class="chip {{ run.state }}">{{ run.state|replace('_', ' ') }}</span>
+    {% for e in events %}<span class="mono">{{ e.detail.action }}</span> <span class="chip {{ e.detail.effect }}">{{ e.detail.effect|effect }}</span>{% endfor %}
+    <a href="/runs/{{ run.id }}">Open run</a>
+  </div>
+  {% if run.state == 'waiting_approval' %}
+  <p>It wants to do something that needs your decision. <a href="/waiting">Review it under “Waiting for you”</a>, then open the run to see the result.</p>
+  {% endif %}
+  {% for a in answers %}<p class="answer">{{ a.payload.text }}</p>{% endfor %}
+  {% if not finished and run.state != 'waiting_approval' %}<p class="muted">Working…</p>{% endif %}
+</div>

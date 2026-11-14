@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}Run{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Run {{ chip(run.state) }}</h1>
+    <p class="lead"><a href="/agents/{{ run.agent_id }}">{{ run.agent_id }}</a> version {{ run.agent_version }}, asked by {{ run.principal }} {{ run.created_at|ago }}.</p>
+  </div>
+  <div class="actions">
+    {% if thread_url %}<a class="button" href="{{ thread_url }}">Open thread</a>{% endif %}
+    {% if trace_url %}<a class="button" href="{{ trace_url }}">Open trace</a>{% endif %}
+  </div>
+</div>
+<div class="panel">
+  <dl class="facts">
+    <dt>Where</dt><dd>{{ ('#' ~ run.venue.channel_name) if run.venue.channel_name else ('Console sandbox' if run.venue.sandbox else run.venue.surface) }}</dd>
+    <dt>Tokens</dt><dd>{{ run.usage.input_tokens or 0 }} in, {{ run.usage.output_tokens or 0 }} out</dd>
+    <dt>Attempts</dt><dd>{{ run.attempts }}</dd>
+    {% if run.error %}<dt>Error</dt><dd class="mono">{{ run.error }}</dd>{% endif %}
+    <dt>Run id</dt><dd class="mono">{{ run.id }}</dd>
+  </dl>
+</div>
+
+<h2>What it did</h2>
+<p class="lead small">From the audit log: every decision, with the policy that made it, and every action that followed.</p>
+{% if events %}
+<table>
+  <tr><th>Time</th><th>Event</th><th>Action</th><th>Outcome</th><th>Why</th></tr>
+  {% for e in events %}
+  <tr>
+    <td class="small muted">{{ e.at.strftime('%H:%M:%S') }}</td>
+    <td>{{ e.kind }}</td>
+    <td class="mono">{{ e.detail.action or '' }}</td>
+    <td>
+      {% if e.kind == 'decision' %}{{ chip(e.detail.effect, e.detail.effect|effect) }}
+      {% elif e.kind == 'approval.decided' %}{{ chip(e.detail.decision) }} by {{ e.principal }}
+      {% elif e.kind == 'action.executed' %}{{ chip('failed' if e.detail.is_error else 'done', 'error' if e.detail.is_error else 'done') }}
+      {% elif e.kind == 'token.issued' %}<span class="small muted">for {{ e.detail.audience }}</span>{% endif %}
+    </td>
+    <td class="mono small muted">
+      {% if e.kind == 'decision' %}{{ (e.detail.policies or [])|join(', ') }}{% if e.detail.approved %} · approved by a person{% elif e.detail.standing %} · standing approval{% endif %}{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<div class="empty">No actions: it answered without using a source.</div>
+{% endif %}
+
+<h2>Conversation</h2>
+{% if show_content %}
+  {% for m in steps %}
+  <div class="msg {{ m.role }}">
+    <div class="role">{{ 'you' if m.role == 'user' else ('result' if m.role == 'tool' else run.agent_id) }}</div>
+    {% if m.role == 'tool' %}<details><summary>Data returned by the source</summary><pre>{{ m.content }}</pre></details>
+    {% else %}
+      {% if m.content %}<div class="answer">{{ m.content }}</div>{% endif %}
+      {% for c in m.tool_calls %}<pre>{{ c.name }} {{ c.arguments|pretty }}</pre>{% endfor %}
+    {% endif %}
+  </div>
+  {% else %}<div class="empty">Nothing stored yet.</div>{% endfor %}
+{% else %}
+<div class="empty">Shown only to {{ run.principal }}. The agent read sources with their permissions, so what it read is theirs to see.</div>
+{% endif %}
+{% endblock %}

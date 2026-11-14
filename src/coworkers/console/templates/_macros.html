@@ -1,0 +1,2 @@
+{% macro csrf() %}<input type="hidden" name="csrf" value="{{ user.csrf }}">{% endmacro %}
+{% macro chip(value, label=None) %}<span class="chip {{ value }}">{{ label or value|replace("_", " ") }}</span>{% endmacro %}

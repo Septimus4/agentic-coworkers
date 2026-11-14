@@ -1,0 +1,33 @@
+{% from "_macros.html" import csrf, chip with context %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Coworkers{% endblock %} · Foo Corp</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <meta name="htmx-config" content='{"allowEval": false, "includeIndicatorStyles": false}'>
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body hx-headers='{"X-CSRF-Token": "{{ user.csrf }}"}'>
+  <header class="top">
+    <a class="brand" href="/agents">Coworkers</a>
+    <nav>
+      {% set here = request.url.path %}
+      <a href="/agents" class="{{ 'here' if here.startswith('/agents') }}">Agents</a>
+      <a href="/sources" class="{{ 'here' if here.startswith('/sources') }}">Sources</a>
+      <a href="/runs" class="{{ 'here' if here.startswith('/runs') }}">Runs</a>
+      <a href="/waiting" class="{{ 'here' if here.startswith('/waiting') }}">Waiting for you{% if waiting_count %}<span class="count">{{ waiting_count }}</span>{% endif %}</a>
+      {% if can_see_audit %}<a href="/audit" class="{{ 'here' if here.startswith('/audit') }}">Audit</a>{% endif %}
+    </nav>
+    <div class="who">
+      <span title="{{ user.teams|sort|join(', ') }}">{{ user.name }}{% if user.is_admin %} · admin{% elif user.is_auditor %} · auditor{% endif %}</span>
+      <form method="post" action="/auth/logout">{{ csrf() }}<button class="link">Sign out</button></form>
+    </div>
+  </header>
+  <main>
+    {% if flash %}<div class="flash" role="status">{{ flash }}</div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

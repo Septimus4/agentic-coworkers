@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, chip with context %}
+{% block title %}Agents{% endblock %}
+{% block content %}
+<div class="head">
+  <div>
+    <h1>Agents</h1>
+    <p class="lead">Every agent at Foo, who runs it and what it is for. Mention one in Mattermost to use it.</p>
+  </div>
+  {% if user.teams %}<div class="actions"><a class="button primary" href="/agents/new/start">New agent</a></div>{% endif %}
+</div>
+<form class="row filters" method="get" action="/agents"
+      hx-get="/agents" hx-trigger="input changed delay:250ms from:find input[type=search], change from:find input[type=checkbox]"
+      hx-target="#list" hx-select="#list" hx-swap="outerHTML" hx-push-url="true">
+  <input type="search" name="q" value="{{ q }}" placeholder="Search by name, team or purpose" autofocus>
+  <label class="row" style="margin:0;font-weight:400"><input type="checkbox" name="mine" value="true" {{ 'checked' if mine }}> My teams</label>
+</form>
+<div id="list">
+  {% if agents %}
+  <div class="grid">
+    {% for a in agents %}
+    <a class="card" href="/agents/{{ a.id }}">
+      <h3><span>{{ a.manifest.display_name or a.id }}</span>{{ chip(a.status, 'live' if a.status == 'published' else a.status) }}</h3>
+      <p>{{ a.manifest.description }}</p>
+      <div class="meta">
+        <span class="mono">@{{ a.id }}</span>
+        <span>{{ a.home_channel }}</span>
+        <span>{{ a.runs_week }} run{{ '' if a.runs_week == 1 else 's' }} this week</span>
+      </div>
+    </a>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">No agent matches{% if q %} “{{ q }}”{% endif %}.</div>
+  {% endif %}
+</div>
+{% endblock %}

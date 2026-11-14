@@ -107,9 +107,11 @@ def can_decide_grant(user: User, source: Row, grant: Row) -> bool:
     )
 
 
-def can_revoke_grant(user: User, agent: Row, source: Row) -> bool:
-    """Either side can end access, and so can a platform admin."""
-    return owns_source(user, source) or on_team(user, agent) or user.is_admin
+def can_revoke_grant(user: User, agent: Row, source: Row, grant: Row) -> bool:
+    """Either side can end access, and so can a platform admin. A standing approval can also
+    be taken back by the person who gave it."""
+    own_standing = grant["action"] is not None and grant["approved_by"] == user.username
+    return owns_source(user, source) or on_team(user, agent) or user.is_admin or own_standing
 
 
 # --- Runs and audit -----------------------------------------------------------------------------

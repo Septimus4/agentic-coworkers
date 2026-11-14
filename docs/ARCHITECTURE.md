@@ -25,9 +25,13 @@ flowchart LR
     WK[BookStack]
   end
 
+  IDP["Corporate IdP<br/>Keycloak stand-in<br/>people · team groups"]
+  HUM(["People, in a browser"])
+
   subgraph Platform["Coworkers platform"]
     SF["Surface<br/><i>holds: bot tokens</i>"]
-    API["API + token service<br/><i>holds: signing key</i>"]
+    PV["Provisioner<br/><i>holds: Mattermost bot-admin credential</i>"]
+    API["API: console + token service<br/><i>holds: signing key, IdP client secret</i>"]
     W["Worker ×N<br/><i>holds: model key only</i>"]
     CT["tickets connector<br/><i>holds: Redmine admin key</i>"]
     CC["code connector<br/><i>holds: Gitea admin token</i>"]
@@ -37,6 +41,11 @@ flowchart LR
 
   LLM["Model endpoint<br/>OpenAI-compatible"]
 
+  HUM -->|"console"| API
+  HUM -.->|"sign in"| IDP
+  API -.->|"OIDC code flow"| IDP
+  PV -->|"create bot, join channels"| MM
+  PV -->|"encrypted bot token"| PG
   MM <-->|"WebSocket per bot, REST"| SF
   SF -->|"enqueue run"| PG
   PG -->|"claim run"| W
@@ -58,7 +67,8 @@ Credentials are split so that no single process can act alone:
 |---|---|---|
 | Surface | Bot tokens (encrypted at rest), button-signing key | Call a model or any source system |
 | Worker | Model API key, a service secret for the API | Post to chat, sign tokens, approve its own requests, reach a source without a token |
-| API / token service | Token signing key, button-signing key | Reach chat or source systems |
+| API / token service / console | Token signing key, button-signing key, IdP client secret, session key | Reach chat or source systems |
+| Provisioner | Mattermost credential for managing bots, key that encrypts bot tokens | Call a model, sign tokens, reach a source system |
 | Connector | One system's credential | Act without a valid token for itself, that action and those arguments |
 
 ## Life of a question
@@ -180,6 +190,80 @@ A run waiting for a human holds no worker. Its conversation is stored in `run_st
 worker can continue it. Writes are recorded in `actions` before they are sent, so a retried run
 never repeats one; if a worker died mid-write, the outcome is reported as unknown.
 
+## The console and who may do what
+
+People sign in to the console through the corporate IdP (OpenID Connect, authorization code
+flow with PKCE, confidential client). Keycloak stands in for Okta or Entra; bootstrap loads
+Foo's 3,021 people and 300 team groups into it, standing in for the HR directory.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor P as ada.lopez (browser)
+  participant C as Console (API)
+  participant K as IdP (Keycloak)
+  participant PG as Postgres
+
+  P->>C: GET /agents (no session)
+  C-->>P: redirect to the IdP with state, nonce, PKCE challenge
+  P->>K: sign in (password, MFA: the IdP's business)
+  K-->>P: redirect back with a code
+  P->>C: GET /auth/callback?code
+  C->>K: exchange code + PKCE verifier + client secret
+  K-->>C: ID token (signed): who, and their groups
+  C->>C: verify signature, issuer, audience, expiry, nonce
+  C->>PG: store session: user, groups, CSRF token · audit
+  C-->>P: cookie with a random session id (HttpOnly, SameSite=Lax)
+  P->>C: later: POST a change, with the CSRF token
+  C->>PG: load session, check the rule, change + audit in one transaction
+```
+
+Roles are not stored in the platform: they are the IdP groups read at sign-in, and a session
+lasts 8 hours at most, so a mover or leaver loses access when the IdP says so. The rules live in
+[`console/access.py`](../src/coworkers/console/access.py) and are checked twice: to decide what
+a page offers, and again in the handler that makes the change.
+
+| Who (from IdP groups) | May |
+|---|---|
+| Anyone at Foo | See the directory of live agents; see their own runs, with content; decide actions agents ask to take in their name |
+| Member of an agent's team | Change it (a new version), try any version in the sandbox, ask for access to sources, suspend and resume it, end its access, see its runs **without content** |
+| A second member of that team | Approve a version, which publishes it. Never the author |
+| Member of the team that owns a source | Approve access for 30, 90 or 365 days, decline, end it. Never the person who asked |
+| Auditor | Read the audit log and verify its chain; see every run without content |
+| Platform admin | Suspend any agent, end any access, read the audit log. Cannot publish a version or grant access to a source |
+
+Two rules recur. **Separation of duties**: nobody approves what they asked for, in code and as
+a database constraint. **Content follows the asker**: an agent reads sources with the asker's
+permissions, so what it read is shown to the asker only; the agent's team, auditors and admins
+see that a run happened, what it did and which policy allowed it, never what was said.
+
+### Life of an agent
+
+```mermaid
+stateDiagram-v2
+  [*] --> draft: a team member creates it from a template
+  draft --> draft: ask for sources · owners approve · try it in the sandbox
+  draft --> published: a second team member approves version 1
+  published --> published: new version, approved by a second member
+  published --> suspended: kill switch (team or platform admin)
+  suspended --> published: resume
+  published --> retired
+  suspended --> retired
+```
+
+- **Versions are immutable.** A change is a new version; the live one keeps running until a
+  second team member approves the new one.
+- **A draft can be tried before anyone approves it**, in the console sandbox only: the run acts
+  as the tester, with the sources already granted, and writes still ask first. Nothing reaches
+  chat. See [decision 0009](decisions/0009-drafts-act-only-in-the-sandbox.md).
+- **Publishing needs nobody in Mattermost.** The provisioner sees the published agent, creates
+  its bot account, stores the token encrypted and adds the bot to its open channels; the surface
+  starts listening within seconds. An agent can never take the name of a person's account.
+- **Suspending is immediate.** The surface stops listening and the token service refuses every
+  action (`platform.floor.agent-not-active`), including for runs already in progress.
+- **"Waiting for you"** is one page with everything a person must decide: actions in their
+  name, access requests for their team's sources, and teammates' versions to review.
+
 ## Tracing and metrics
 
 One request is one trace, across every process. This is the real trace of a ticket request
@@ -281,6 +365,11 @@ allow, ask or deny. Missing context defaults to the safe value.
 
 ## Sources
 
+Access is a grant: asked for by the agent's team, decided by the team that owns the source,
+with an end date, and revocable by either side. (Grants seeded from the manifests in
+`agents/` have no end date; those approved in the console always do.) The agent page shows the result as a
+table of actions with the rule and the policy that decides each one.
+
 A source is a manifest in [`sources/`](../sources) plus an MCP endpoint. `python -m
 coworkers.sync` reads the connector's tool list and stores it with the manifest. Agents see only
 the tools of sources they hold a live grant for.
@@ -302,7 +391,11 @@ the tools of sources they hold a live grant for.
 | Mattermost surface: mention, DM, restricted-channel refusal | Built; mention path covered by `scripts/smoke.py`, refusal verified by hand |
 | Worker | Built; covered by `scripts/smoke.py` |
 | Approval cards with signed buttons, standing grants | Built, tested; `scripts/smoke.py` passes in containers with the real model (ticket created in Redmine as the asker) |
-| Console, Keycloak sign-in | Not built: realm file is generated, Keycloak not yet started |
+| Sign-in through the IdP, roles from groups | Built, tested; verified in a browser and by `scripts/smoke.py` against Keycloak |
+| Console: directory, agent page with policy table, versions with second-person approval, sandbox, sources and access requests, runs, "waiting for you", audit | Built, tested (handlers with a database, rules as unit tests) |
+| Provisioner; surface follows the registry (publish and kill switch without restart) | Built; name check tested, the rest verified live and by `scripts/smoke.py` |
+| Services authenticate with IdP-issued credentials | Not built: workers still present a shared service secret to the token endpoint |
+| Add a source from the console, policy replay, budgets and rate limits | Not built |
 | Reactions, skill buttons and forms, audience rule (DM fallback) | Not built |
 | Mesh (`ask_agent`, directory) | Not built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |

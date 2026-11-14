@@ -1,4 +1,4 @@
-"""Control plane API. Today: health and the token service. The console lands here too."""
+"""Control plane: the token service, the approval callback from chat, and the web console."""
 
 from __future__ import annotations
 
@@ -10,10 +10,15 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.sessions import SessionMiddleware
 
 from coworkers import approvals, telemetry
 from coworkers.config import get_settings
+from coworkers.console import actions, auth, views
 from coworkers.policy import PolicyEngine
 from coworkers.store.db import apply_schema, open_pool
 from coworkers.sts import Granted, NeedsApproval, TokenIssuer, TokenService
@@ -29,7 +34,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     issuer = TokenIssuer.from_file(settings.sts_key_file, settings.sts_issuer)
     app.state.issuer = issuer
     app.state.pool = pool
-    app.state.tokens = TokenService(pool, PolicyEngine.from_dir(settings.policy_dir), issuer)
+    app.state.engine = PolicyEngine.from_dir(settings.policy_dir)
+    app.state.tokens = TokenService(pool, app.state.engine, issuer)
     yield
     await pool.close()
 
@@ -41,6 +47,48 @@ app = FastAPI(
     # FastAPI's own tracing, limited to requests that belong to a run and kept free of content.
     telemetry={"exclude": telemetry.untraced, "logs": False, "operation_spans": False},
 )
+
+
+# The cookie carries only a session id and the sign-in handshake; identity lives in the
+# database. Over plain HTTP on localhost here; set COOKIE_SECURE=true behind TLS.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=get_settings().session_secret or "unset",
+    session_cookie=auth.COOKIE,
+    max_age=auth.SESSION_HOURS * 3600,
+    same_site="lax",
+    https_only=get_settings().cookie_secure,
+)
+app.mount("/static", StaticFiles(directory=views.STATIC), name="static")
+app.include_router(auth.router)
+app.include_router(views.router)
+app.include_router(actions.router)
+
+
+@app.middleware("http")
+async def harden(request: Request, call_next: Any) -> Response:
+    response = await call_next(request)
+    response.headers.update(auth.security_headers(get_settings()))
+    return response
+
+
+@app.exception_handler(auth.NotSignedIn)
+async def to_sign_in(request: Request, exc: auth.NotSignedIn) -> Response:
+    target = f"/auth/login?next={request.url.path}"
+    if request.headers.get("hx-request"):
+        return Response(status_code=401, headers={"HX-Redirect": target})
+    return RedirectResponse(target, status_code=303)
+
+
+@app.exception_handler(auth.Forbidden)
+async def forbidden(request: Request, exc: auth.Forbidden) -> Response:
+    return await views.error(request, 403, "Not allowed", str(exc))
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
+    title = {403: "Not allowed", 404: "Not found"}.get(exc.status_code, "Something went wrong")
+    return await views.error(request, exc.status_code, title, str(exc.detail))
 
 
 def service_caller(authorization: str = Header(default="")) -> None:

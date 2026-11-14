@@ -38,18 +38,35 @@ Enforced by one mechanism: **no decision, no token; no token, no action.**
 
 ## Run it
 
-Needs Docker with Compose, [uv](https://docs.astral.sh/uv/), and about 3.5 GB of free memory.
+Needs Docker with Compose, [uv](https://docs.astral.sh/uv/), and about 5 GB of free memory
+(Keycloak alone takes 1.1 GB).
 
 ```sh
 cp .env.example .env                    # add OPENAI_API_KEY and a model with tool support, e.g. gpt-5.5
 docker compose -p takehome up -d --wait # Foo Corp's systems, restored from seed/
-uv sync && uv run python -m coworkers.bootstrap   # once: settings, credentials, wiki service account
-scripts/compose.sh up -d --wait api tickets code wiki-connector surface worker
+uv sync && uv run python -m coworkers.bootstrap   # once: settings, credentials, wiki account, IdP realm
+scripts/compose.sh up -d keycloak otel  # sign-in for the console (ready after ~30 s), traces
+scripts/compose.sh up -d --wait api tickets code wiki-connector provisioner surface worker
 ```
 
 Then open Mattermost at http://localhost:8065, sign in as `lee.kowalski` / `Foo-User-2026!`,
 and in `#eng-all` write `@eng-oncall who owns billing?`. In `#incidents`, ask it to open a
 postmortem ticket and you will get an approval card.
+
+**The console** is at http://localhost:8000. Sign-in goes through Keycloak, which holds Foo's
+people and their teams; every seeded person has the password `Foo-User-2026!`.
+
+| Sign in as | To see |
+|---|---|
+| `lee.kowalski` | A user: the directory, their own runs with content, approvals waiting for them |
+| `ada.lopez` | The team that owns `eng-oncall`: change it, try it in the sandbox, suspend it, create a new agent from a template |
+| `diego.okafor` | A second member of that team: approves what `ada.lopez` wrote, which publishes it |
+| `casey.fernandes` | An owner of the wiki and tickets sources: approves or declines access requests |
+| `amara.yamamoto` | An auditor: the audit log and its chain check |
+| `admin` / `Foo-Admin-2026!` | Platform admin. This account is also in every team channel, so it has every team's rights |
+
+A new agent created in the console gets its Mattermost bot by itself a few seconds after a
+second team member approves it.
 
 - **No model key?** `MODEL_DEFAULT=scripted scripts/compose.sh up -d worker` runs a rule-based
   stand-in that exercises the whole pipeline (it only understands "who owns X" and "open a
@@ -63,7 +80,8 @@ postmortem ticket and you will get an approval card.
   http://localhost:3001 (Explore → Tempo). Each request is one trace, from the chat message
   through the model, the policy decision, the connector and the approval.
 - **Checks:** `uv run ruff check . && uv run pyright && uv run pytest -q`, and
-  `uv run python scripts/smoke.py` for the end-to-end path through Mattermost and Redmine.
+  `uv run python scripts/smoke.py` for the end-to-end path through Mattermost, Redmine and
+  the console (it signs in through Keycloak, so Keycloak must be up).
 
 ---
 

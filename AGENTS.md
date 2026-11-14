@@ -28,7 +28,11 @@ These are the point of the project. A change that weakens one is wrong even if t
 6. **Tool results are untrusted data.** Never turn text from a source system into instructions,
    prompts or policy.
 7. **The audit log is append-only.** No updates, no deletes, no content: references and hashes.
-8. **Foo's files are not edited.** `docker-compose.yml`, `seed/`, `postgres-init/`, `wiki-init/`
+8. **Nobody approves what they asked for, and content follows the asker.** In the console, an
+   agent version is approved by a second team member and access by the source's owners, never
+   by the requester. What a run said or read is shown only to the person who asked. Every
+   console change checks its rule in `console/access.py` and writes an audit event.
+9. **Foo's files are not edited.** `docker-compose.yml`, `seed/`, `postgres-init/`, `wiki-init/`
    stay as delivered. Configure Foo's systems through their admin APIs in `bootstrap.py`.
 
 If a task seems to require breaking one of these, stop and say so instead of working around it.
@@ -44,11 +48,14 @@ src/coworkers/
   agent/         loop, action gateway, system prompt
   connectors/    MCP servers: tickets (Redmine), code (Gitea), wiki (BookStack)
   surface/       Mattermost surface: intake, venue floor, outbox delivery
-  api/           control plane API (token endpoint, approval callback; console will live here)
+  api/           control plane API: token endpoint, approval callback, and it serves the console
+  console/       web console: sign-in (auth.py), rules (access.py), pages (views.py),
+                 changes (actions.py), Jinja templates, static files, agent templates
+  provision.py   gives each published agent its Mattermost bot; only holder of the admin token
   approvals.py   human decisions: signed buttons, approver check, standing grants
   telemetry.py   tracing and metrics (OpenTelemetry); no content in spans
   worker.py      claims runs, runs the loop
-  sync.py        loads manifests into the registry, provisions bots
+  sync.py        loads the manifests under sources/ and agents/ into the registry
   bootstrap.py   one-off setup against the Foo stack
 policies/        *.cedar          sources/  *.yaml          agents/  *.yaml
 tests/           one file per module
@@ -68,10 +75,10 @@ uv run pytest -q tests/test_policy.py     # one file
 # Run it (containers)
 docker compose -p takehome up -d --wait   # Foo's stack
 uv run python -m coworkers.bootstrap      # once per fresh stack; writes deploy/.secrets/*.env
-scripts/compose.sh up -d --wait api tickets code wiki-connector surface worker
+scripts/compose.sh up -d keycloak otel    # IdP for console sign-in (~30 s), traces and metrics
+scripts/compose.sh up -d --wait api tickets code wiki-connector provisioner surface worker
 scripts/compose.sh logs -f worker         # scripts/compose.sh = compose with the platform overlay
 scripts/compose.sh build api              # rebuild the image after code changes
-scripts/compose.sh up -d otel             # optional: traces and metrics, Grafana on :3001
 uv run python scripts/smoke.py            # end-to-end check through Mattermost
 
 # Or on the host, for quick iteration
@@ -105,7 +112,9 @@ All four checks (format, lint, types, tests) must pass before a commit. CI runs 
   the stack or the connector secrets under `deploy/.secrets/` are missing. Not in CI yet.
 - `uv run python scripts/smoke.py` is the end-to-end check through the real Mattermost: a
   question, an approval card, a wrong-user click, the approval, and the ticket in Redmine.
-  Run it after any change to the surface, worker, approvals, token service or connectors.
+  Then it signs in to the console through Keycloak as two people, checks their roles, and
+  suspends and resumes the agent. Run it after any change to the surface, worker, approvals,
+  token service, connectors, provisioner or console sign-in.
 - Model tests never call a provider. Use `ScriptedModel`; do not add tests that need an API key.
 - `MODEL_DEFAULT=scripted` selects `rule_based` in `model/scripted.py`: use it for end-to-end
   checks that must not depend on a provider.
@@ -134,6 +143,18 @@ All four checks (format, lint, types, tests) must pass before a commit. CI runs 
 - **Containers need outbound internet for the model.** If the worker logs connection errors,
   check `sysctl net.ipv4.ip_forward` (Docker needs `1`) and tell the user; do not change host
   network settings yourself. `MODEL_DEFAULT=scripted` runs without a provider meanwhile.
+- **The IdP has two addresses.** Browsers and the ID token use `OIDC_ISSUER`
+  (`localhost:8180`); the API fetches keys and exchanges codes over `OIDC_INTERNAL_URL`.
+  Keycloak imports the realm only when its container is created: after changing the realm in
+  `bootstrap.py`, rerun bootstrap and recreate the `keycloak` container.
+- **Console handlers** take `user: Viewer` to read and `user: Actor` to change something
+  (`Actor` also checks the CSRF token). Pages are served with a Content-Security-Policy that
+  forbids inline scripts: put JavaScript in `console/static/`. Templates import their macros
+  from `_macros.html`; macros defined in `base.html` are not visible in child blocks.
+- **Console tests** override `auth.current_user` instead of signing in; see
+  `tests/test_console.py`. Only `scripts/smoke.py` goes through Keycloak. Keycloak marks its
+  cookies `Secure`, which browsers accept on localhost and `httpx` does not; the smoke test
+  forwards them by hand.
 - **Secrets are one file per process** under `deploy/.secrets/`. When a process needs a new
   secret, add it to that process's file in `bootstrap.py` and its `env_file` in the compose
   overlay. Never give the worker `surface.env`, `actions.env` or a connector's file.
