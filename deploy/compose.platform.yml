@@ -1,5 +1,25 @@
 # Coworkers platform, layered on top of Foo Corp's stack without editing it:
 #   docker compose -p takehome -f docker-compose.yml -f deploy/compose.platform.yml up -d --wait
+# Run `uv run python -m coworkers.bootstrap` once after Foo's stack is up and before the
+# platform services start: it creates the files under deploy/.secrets that they read.
+x-platform: &platform
+  build:
+    context: .
+    # Some hosts give the build sandbox no DNS: set BUILD_NETWORK=host there. Newer Docker
+    # refuses host networking in a build unless asked, so it is not the default.
+    network: ${BUILD_NETWORK:-default}
+  image: coworkers:dev
+  restart: unless-stopped
+
+x-common-env: &common-env
+  DATABASE_URL: postgresql://coworkers:coworkers@platform-db:5432/coworkers
+  STS_ISSUER: http://api:8000/sts
+
+x-connector-env: &connector-env
+  STS_ISSUER: http://api:8000/sts
+  STS_JWKS_URL: http://api:8000/sts/jwks.json
+  PORT: "9000"
+
 services:
   platform-db:
     image: postgres:16-alpine
@@ -41,5 +61,103 @@ services:
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
 
+  # --- Platform processes. One image; each is given only the secrets it needs. ---------------
+
+  api:
+    <<: *platform
+    command: ["uvicorn", "coworkers.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file: [./deploy/.secrets/service.env, ./deploy/.secrets/actions.env]
+    environment:
+      <<: *common-env
+      STS_KEY_FILE: /data/sts-key.json
+    ports:
+      - "127.0.0.1:${CONSOLE_PORT:-8000}:8000"
+    volumes:
+      - stskey:/data
+    depends_on:
+      platform-db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  tickets:
+    <<: *platform
+    command: ["python", "-m", "coworkers.connectors", "tickets"]
+    env_file: [./deploy/.secrets/tickets.env]
+    environment:
+      <<: *connector-env
+      CONNECTOR_AUDIENCE: http://tickets:9000/mcp
+      REDMINE_URL: http://redmine:3000
+      PUBLIC_URL: http://localhost:3080
+
+  code:
+    <<: *platform
+    command: ["python", "-m", "coworkers.connectors", "code"]
+    env_file: [./deploy/.secrets/code.env]
+    environment:
+      <<: *connector-env
+      CONNECTOR_AUDIENCE: http://code:9000/mcp
+      GITEA_URL: http://gitea:3000
+
+  wiki-connector:
+    <<: *platform
+    command: ["python", "-m", "coworkers.connectors", "wiki"]
+    env_file: [./deploy/.secrets/wiki.env]
+    environment:
+      <<: *connector-env
+      CONNECTOR_AUDIENCE: http://wiki-connector:9000/mcp
+      BOOKSTACK_URL: http://wiki
+      PUBLIC_URL: http://localhost:6875
+
+  # One-shot: load manifests into the registry and provision bots, then exit.
+  sync:
+    <<: *platform
+    restart: "no"
+    command: ["python", "-m", "coworkers.sync"]
+    env_file: [./deploy/.secrets/surface.env, ./deploy/.secrets/mattermost-admin.env]
+    environment:
+      <<: *common-env
+      STS_KEY_FILE: /data/sts-key.json
+      MATTERMOST_URL: http://mattermost:8065
+      SOURCE_TICKETS_URL: http://tickets:9000/mcp
+      SOURCE_CODE_URL: http://code:9000/mcp
+      SOURCE_WIKI_URL: http://wiki-connector:9000/mcp
+    volumes:
+      - stskey:/data:ro
+    depends_on:
+      api: {condition: service_healthy}
+      tickets: {condition: service_started}
+      code: {condition: service_started}
+      wiki-connector: {condition: service_started}
+
+  surface:
+    <<: *platform
+    command: ["python", "-m", "coworkers.surface"]
+    env_file: [./deploy/.secrets/surface.env, ./deploy/.secrets/actions.env]
+    environment:
+      <<: *common-env
+      MATTERMOST_URL: http://mattermost:8065
+      CALLBACK_URL: http://api:8000
+    depends_on:
+      sync: {condition: service_completed_successfully}
+
+  # Scale with: --scale worker=N. Holds the model key and a service secret, nothing else.
+  worker:
+    <<: *platform
+    command: ["python", "-m", "coworkers.worker"]
+    env_file: [./deploy/.secrets/service.env]
+    environment:
+      <<: *common-env
+      API_URL: http://api:8000
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_DEFAULT: ${MODEL_DEFAULT:-gpt-5.5}
+    depends_on:
+      api: {condition: service_healthy}
+      sync: {condition: service_completed_successfully}
+
 volumes:
   platformdb:
+  stskey:
