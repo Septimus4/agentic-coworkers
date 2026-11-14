@@ -3,5 +3,4 @@ owner: team-it-saas-admin
 url: http://localhost:9101/mcp
 identity: as-user
 data_class: internal
-authority: 50
 read_actions: [search, read]

@@ -28,7 +28,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://coworkers:coworkers@localhost:5433/coworkers"
 
-    # Model: any OpenAI-compatible endpoint. No key -> the scripted model is used.
+    # Model: any OpenAI-compatible endpoint. MODEL_DEFAULT=scripted needs no provider.
     openai_base_url: str | None = None
     openai_api_key: str | None = None
     model_default: str = "gpt-5.5"

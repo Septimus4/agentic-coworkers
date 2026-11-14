@@ -3,5 +3,4 @@ owner: team-it-saas-admin
 url: http://localhost:9103/mcp
 identity: service-account   # sees only what every employee sees
 data_class: internal
-authority: 40
 read_actions: [search, read]

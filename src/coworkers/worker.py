@@ -97,7 +97,8 @@ def ask_agent_tool(others: list[DictRow]) -> ToolSpec:
 def first_messages(manifest: dict[str, Any], run: DictRow) -> list[Message]:
     thread = run["input"].get("thread") or []
     context = "".join(f"{m['by']}: {m['text']}\n" for m in thread)
-    channel = run["venue"].get("channel_name") or "a direct message"
+    name = run["venue"].get("channel_name")
+    where = f"#{name}" if name else "a private conversation"
     if asked_by := run["input"].get("asked_by"):
         # Consulted by another agent: same person, and nobody is here to answer a question back.
         user = (
@@ -106,8 +107,8 @@ def first_messages(manifest: dict[str, Any], run: DictRow) -> list[Message]:
         )
         return [Message("system", system_prompt(manifest, run["principal"])), Message("user", user)]
     user = (
-        f"Earlier in this thread (#{channel}):\n{context}\n" if context else ""
-    ) + f"{run['principal']} asks in #{channel}:\n{run['input'].get('text', '')}"
+        f"Earlier in this thread ({where}):\n{context}\n" if context else ""
+    ) + f"{run['principal']} asks in {where}:\n{run['input'].get('text', '')}"
     return [Message("system", system_prompt(manifest, run["principal"])), Message("user", user)]
 
 
