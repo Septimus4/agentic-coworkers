@@ -25,6 +25,7 @@ from coworkers.console.access import User
 from coworkers.console.auth import Viewer, current_user
 from coworkers.policy import PolicyEngine
 from coworkers.policy import Request as PolicyRequest
+from coworkers.skills import skills_of
 from coworkers.store import audit
 from coworkers.store.db import Pool
 
@@ -279,6 +280,7 @@ async def agent(request: Request, user: Viewer, agent_id: str) -> Response:
             "sandbox": on_team,
         },
         chat_url=get_settings().mattermost_public_url,
+        skills=skills_of(row["manifest"]),
     )
 
 

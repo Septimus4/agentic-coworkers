@@ -58,6 +58,19 @@
   <details style="margin-top:12px"><summary>Instructions{% if agent.published_version %} (version {{ agent.version }}){% endif %}</summary><pre>{{ manifest.instructions }}</pre></details>
 </div>
 
+<h2>Skills</h2>
+{% if skills %}
+<p class="lead small">Started without typing a prompt: a button under its answers, its menu when mentioned with no question, or the emoji put on any message.</p>
+<table>
+  <tr><th>Button</th><th>Emoji</th><th>What it does</th></tr>
+  {% for s in skills %}
+  <tr><td>{{ s.label }}</td><td class="mono">{{ (':' ~ s.emoji ~ ':') if s.emoji else '' }}</td><td>{{ s.prompt }}</td></tr>
+  {% endfor %}
+</table>
+{% else %}
+<div class="empty">No skills yet: people ask it in their own words.{% if can.edit %} Add some under “Change”.{% endif %}</div>
+{% endif %}
+
 <h2>What it may do</h2>
 <p class="lead small">Decided by policy for every single action, not by the model. The platform sets the ceiling; a person approves what is marked so.</p>
 {% if permissions %}

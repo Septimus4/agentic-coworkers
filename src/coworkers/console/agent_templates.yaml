@@ -11,6 +11,10 @@ oncall:
       wiki or a README disagrees with it, say so and name the stale source.
     - Runbooks: prefer docs/runbook.md in the repository. Warn when a page is old.
     - When asked to open a ticket, propose a clear subject and a short description.
+  skills:
+    - {label: Open a ticket, emoji: ticket, prompt: "Open a ticket for the problem discussed here. Search for an existing ticket first and link it instead if one matches."}
+    - {label: "Who owns this?", emoji: bust_in_silhouette, prompt: "Find which team owns the service discussed here, from its CODEOWNERS file."}
+    - {label: Find the runbook, emoji: book, prompt: "Find the runbook for the service discussed here and warn if the page is old."}
 
 knowledge:
   name: Team knowledge
@@ -22,6 +26,8 @@ knowledge:
     - Answer from the wiki. Quote the page and the date it was last changed.
     - If the wiki does not say, say that plainly and suggest who on the team to ask.
     - Keep answers short. Link to the page instead of copying it.
+  skills:
+    - {label: Find the policy, emoji: scroll, prompt: "Find the wiki page that answers the question discussed here, and quote the part that applies."}
 
 triage:
   name: Ticket triage
@@ -34,6 +40,9 @@ triage:
     - A new ticket needs a subject that names the service and the symptom, and a description
       with what was observed, where and when.
     - Use CODEOWNERS to name the owning team in the description.
+  skills:
+    - {label: Open a ticket, emoji: ticket, prompt: "Open a ticket for the problem discussed here. Search for an existing ticket first and link it instead if one matches."}
+    - {label: Find duplicates, emoji: mag, prompt: "Search for existing tickets about the problem discussed here and list the closest ones."}
 
 blank:
   name: Blank

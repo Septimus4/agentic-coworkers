@@ -22,6 +22,7 @@ from coworkers.console import access
 from coworkers.console.access import User
 from coworkers.console.auth import Actor, Forbidden, Viewer
 from coworkers.console.views import fetch, load_agent, one, page, pool_of, templates
+from coworkers.skills import as_lines, parse_lines, slug
 from coworkers.store import audit, queue
 
 router = APIRouter()
@@ -225,6 +226,7 @@ async def create_agent(
         "model": "default",
         "channels": [],
         "instructions": chosen["instructions"],
+        "skills": [{"id": slug(s["label"]), **s} for s in chosen.get("skills", [])],
     }
     async with pool.connection() as conn, conn.transaction():
         cur = await conn.execute(
@@ -268,7 +270,14 @@ async def edit_agent(request: Request, user: Viewer, agent_id: str) -> Response:
         "SELECT * FROM agent_versions WHERE agent_id = %s ORDER BY version DESC LIMIT 1",
         agent_id,
     )
-    return await page(request, user, "agent_edit.html", agent=agent, manifest=latest["manifest"])
+    return await page(
+        request,
+        user,
+        "agent_edit.html",
+        agent=agent,
+        manifest=latest["manifest"],
+        skill_lines=as_lines(latest["manifest"]),
+    )
 
 
 @router.post("/agents/{agent_id}/versions")
@@ -280,6 +289,7 @@ async def create_version(
     description: Annotated[str, Form()],
     instructions: Annotated[str, Form()],
     channels: Annotated[str, Form()] = "",
+    skills: Annotated[str, Form()] = "",
 ) -> Response:
     pool = pool_of(request)
     agent = await load_agent(pool, user, agent_id)
@@ -298,6 +308,7 @@ async def create_version(
             "description": description.strip()[:300],
             "instructions": instructions.strip()[:8000],
             "channels": _lines(channels)[:20],
+            "skills": parse_lines(skills),
         }
         if manifest == latest["manifest"]:
             return back(request, f"/agents/{agent_id}", "Nothing changed.")

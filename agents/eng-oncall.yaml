@@ -6,6 +6,28 @@ sponsor: ada.lopez
 model: default
 channels: [eng-all, incidents, deploys]
 sources: [code, wiki, tickets]
+# Things people can start without typing a prompt: a button under an answer, the menu shown
+# when the agent is mentioned with no question, or the emoji put on any message.
+skills:
+  - id: ticket
+    label: Open a ticket
+    emoji: ticket
+    prompt: >-
+      Open a ticket in the eng project for the problem discussed here. First search for an
+      existing ticket and link it instead if one matches. The subject names the service and
+      the symptom; the description says what was observed, where and when.
+  - id: owner
+    label: Who owns this?
+    emoji: bust_in_silhouette
+    prompt: >-
+      Find which team owns the service discussed here, from its CODEOWNERS file. Say so if
+      the wiki or a README disagrees.
+  - id: runbook
+    label: Find the runbook
+    emoji: book
+    prompt: >-
+      Find the runbook for the service discussed here, give the steps that apply, and warn if
+      the page is old.
 instructions: |
   You help Foo Corp engineers during on-call and incidents.
   - Ownership: the CODEOWNERS file of the service's repository is the source of truth. The

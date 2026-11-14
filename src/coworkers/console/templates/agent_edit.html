@@ -11,6 +11,8 @@
   <input type="text" id="description" name="description" value="{{ manifest.description }}" maxlength="300" required>
   <label for="channels">Channels <span class="hint">open channels it joins, besides its team channel</span></label>
   <input type="text" id="channels" name="channels" value="{{ (manifest.channels or [])|join(', ') }}" placeholder="eng-all, incidents">
+  <label for="skills">Skills <span class="hint">one per line: <span class="mono">label | emoji | what to do</span>. Each becomes a button under answers and in its menu; the emoji, put on any message, starts it for that message. The emoji is optional.</span></label>
+  <textarea id="skills" name="skills" style="min-height:110px" placeholder="Open a ticket | ticket | Open a ticket for the problem discussed here.">{{ skill_lines }}</textarea>
   <label for="instructions">Instructions <span class="hint">the team's part. Platform rules on sources, citations and approvals are added automatically.</span></label>
   <textarea id="instructions" name="instructions" required>{{ manifest.instructions }}</textarea>
   <p class="row" style="margin-top:16px"><button class="primary">Save as new version</button> <a href="/agents/{{ agent.id }}">Cancel</a></p>
