@@ -1,6 +1,7 @@
 # Agentic coworkers for Foo Corp — plan
 
 Status: draft v3 for review · 2026-11-13 · budget: 1 working day
+This is the plan, kept as written. What was built, cut and learned is in [DESIGN.md](DESIGN.md).
 Decided: Python · OpenAI-compatible model API (Claude models first) · GitHub repo with GitHub Actions · server-rendered console (HTMX) · Cedar for policy
 New in v3: corporate IdP (Keycloak as stand-in), delegation tokens, Cedar policy engine
 
@@ -434,6 +435,8 @@ Hypothesis, pytest, Docker Compose, GitHub Actions. New services: Postgres 16, K
 `grafana/otel-lgtm`.
 
 ## 7. Demo script (6 minutes)
+
+> This was the plan. The script for what was built is [DEMO.md](DEMO.md).
 
 1. `#eng-all`: "who owns api-gateway?" → correct owner, stale catalog flagged, sources.
 2. `#payroll`: the same bot is refused; show there is no run and no model call.

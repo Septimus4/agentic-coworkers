@@ -65,8 +65,10 @@ src/coworkers/
   sync.py        loads the manifests under sources/ and agents/ into the registry
   bootstrap.py   one-off setup against the Foo stack
 policies/        *.cedar          sources/  *.yaml          agents/  *.yaml
-tests/           one file per module
-docs/            ARCHITECTURE.md, PLAN.md, decisions/
+tests/           one file per module; tests marked `safety` feed docs/SAFETY.md
+evals/           quality cases and runner (real model), baseline, reports
+docs/            ARCHITECTURE.md, DESIGN.md, THREAT_MODEL.md, SAFETY.md (generated), DEMO.md,
+                 BENCHMARK.md, PLAN.md, decisions/
 deploy/          compose overlay; .secrets/ and keycloak/ are generated and git-ignored
 ```
 
@@ -104,6 +106,9 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   updates `docs/ARCHITECTURE.md` in the same commit, including its status table. Diagrams are
   Mermaid, in the Markdown, never images. A design choice with a real alternative gets a short
   record in `docs/decisions/`.
+- **Keep the threat model true.** A new process, credential or trust boundary, and any change
+  that closes or opens one of its residual risks, updates `docs/THREAT_MODEL.md` in the same
+  commit. A new control gets a `safety` test and its row there.
 - **Tests come with the code.** Security properties get a test that would fail if the property
   broke (see `tests/test_policy.py`, `tests/test_tokens.py`, `tests/test_token_service.py`).
   Prefer property-based tests (Hypothesis) for invariants.
@@ -125,6 +130,11 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   Then it signs in to the console through Keycloak as two people, checks their roles, and
   suspends and resumes the agent. Run it after any change to the surface, worker, approvals,
   token service, connectors, provisioner or console sign-in.
+- A test that proves a security property carries `@pytest.mark.safety(id, threat, control)`.
+  After adding or changing one, regenerate the report:
+  `uv run pytest -q -m safety --safety-report docs/SAFETY.md`. CI fails if it is out of date.
+- `evals/quality.py` asks the real model 16 questions through Mattermost (about 60 model
+  calls). Ask the user before running it; it is not part of CI.
 - Model tests never call a provider. Use `ScriptedModel`; do not add tests that need an API key.
 - `MODEL_DEFAULT=scripted` selects `rule_based` in `model/scripted.py`: use it for end-to-end
   checks that must not depend on a provider.

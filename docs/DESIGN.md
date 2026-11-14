@@ -1,0 +1,173 @@
+# Design notes
+
+The write-up the brief asks for: the design decisions, the trade-offs taken, and what would be
+different in a production system. It also says what is not built and how the time was spent.
+
+For what exists and how it works, with diagrams, read [ARCHITECTURE.md](ARCHITECTURE.md). For
+a guided tour of the running system, [DEMO.md](DEMO.md).
+
+## How I read the brief
+
+> Foo runs its business on Mattermost with thousands of people and hundreds of teams. Build a
+> system that supports "agentic coworkers" that any and all teams can set up and use.
+
+Building one useful agent is the easy part. The hard part is the words "any and all teams":
+hundreds of teams will each set up something that reads company systems and acts in them, and
+nobody central can review each one. So the question I designed for is:
+
+**What has to be true of the platform so that a team can set up an agent on its own, and the
+company is still safe when that agent, its team, or its model gets something wrong?**
+
+Foo's seed data makes this concrete. The systems have different permissions per person (75 of
+the 1,335 people in `#eng-all` cannot open any code repository). Much of the content is stale
+(a service catalog that names a dissolved team). There is a draft AI policy that asks for "an
+owner and an approval path" and keeps payroll, HR and security conversations out of AI tools.
+
+## The design on one page
+
+Three rules, in words a non-engineer can check:
+
+1. **An agent never knows more than the person asking, and never says more than the room may
+   hear.** It reads with the asker's permissions, and an answer built on members-only material
+   goes to the asker privately.
+2. **Every action is allowed, needs a human, or is forbidden.** The platform sets limits no
+   team can lift; a team chooses within them; the model changes neither.
+3. **An agent is a versioned, owned, tested artifact.** It has an owning team, immutable
+   versions, a second person's approval before it goes live, and a kill switch.
+
+One mechanism enforces them: **no decision, no token; no token, no action.** The process that
+runs the model holds no credential for chat or for any source system. For each action it asks
+the token service, which decides by policy from the platform's own records and, if the answer
+is yes, issues a token for that one action, with those exact arguments, in that person's name,
+valid for two minutes. Connectors accept nothing else.
+
+This is why the safety tests can assume the worst about the model: in the red-team cases the
+model obeys the injected instruction completely, and the platform still holds.
+
+## What the brief and the role ask for, and where it is
+
+| Concern | What is built | How it is verified | What is missing |
+|---|---|---|---|
+| Any team can set one up | Console: pick a template, adjust, request access to sources, try it in a sandbox, a second team member approves, the bot appears in Mattermost by itself. No prompt writing needed | Console tests; done by hand as three people; the smoke test | Adding a new source from the console; drafting an agent from a description |
+| Easy to use | Mention or direct message; skills as buttons; an emoji on any message runs a skill on it; follow-up buttons; approvals as cards with the exact payload | Smoke test through the real Mattermost | Forms for skill parameters, a slash command, streaming |
+| Authentication | People: OpenID Connect with PKCE against the IdP (Keycloak stands in) for the console; Mattermost's own identity in chat. Agents: a registered identity with an owner, and a bot account | Smoke test signs in through Keycloak as two people | Services still share one static secret |
+| Authorization | Cedar policies with three outcomes; a token per action; access to a source granted by the source's owners, with an end date; console rules as tested functions | Property tests on the policies; token and token-service tests; 50 controls in [SAFETY.md](SAFETY.md) | Policy replay against past decisions; access review reminders |
+| Audit | Append-only log, each event committing to the previous one; who asked, which agent and version, which action, which policies decided, the outcome. No content. A console page that verifies the chain | Tamper test | Export; anchoring the chain outside the database |
+| Observability | One OpenTelemetry trace per request across all processes, GenAI conventions, no content in spans; metrics for runs, durations, queue wait, decisions, tokens; every run page links to its trace | Test with an in-memory exporter; checked in Tempo and Prometheus | A dashboard, alerts, logs tied to traces |
+| Scaling | Stateless processes around Postgres as the queue; a waiting run holds no worker; workers scale out | [BENCHMARK.md](BENCHMARK.md): linear from 1 to 16 slots; about 59 runs per second with model time removed | An autoscaler; the surface keeps one connection per bot |
+| Model and provider agnostic | One small interface; an adapter for the chat-completions format that most providers accept; a scripted model for tests | Run with two models; CI runs the whole system with no provider | A Responses API adapter; native adapters; more than one alias |
+| Tooling and integration | Each source is a manifest plus an MCP server that verifies the token. Three are built: wiki, tickets, code | Connector tests against Foo's seeded systems, in CI | The platform itself as an MCP server for IDE assistants; event triggers; schedules |
+| Mesh of team agents | One agent can consult another: for the same person, read-only, at most two levels, four times per request; a front-door agent that finds the right team's agent | Mesh tests; verified live, one trace across both agents | Directory search beyond 25 agents; a token budget per chain |
+| CI/CD | GitHub Actions: format, lint, types, tests, the safety gate; a second job builds the images, starts Foo's systems from the seed, and runs the connector tests and the end-to-end test | Green on a clean clone, about five minutes | No delivery: images are not published, scanned or deployed |
+| Evaluations and benchmarks | Safety suite as a hard gate; a quality suite of 16 questions against the real model with a baseline; a load benchmark | Reports in the repo | The quality suite is too easy: both models tried scored 16 of 16 |
+
+## Decisions, and what each one costs
+
+Each has a short record in [decisions/](decisions/) with the alternatives.
+
+| Decision | Why | What it costs |
+|---|---|---|
+| [Postgres is the queue](decisions/0001-postgres-as-queue.md) | Queueing a run, changing state and writing the audit event commit together; a run can wait hours for a person as a row, not a held process | Throughput is bounded by one database (far above chat traffic for a few thousand people) |
+| [Cedar, three outcomes from two questions](decisions/0002-cedar-three-sets.md) | `forbid` beats `permit` by construction, so platform limits cannot be lifted by a team's policy; decisions name the policies that made them | A community-maintained Python binding; a policy language teams must not be asked to write by hand |
+| [One token per action](decisions/0003-per-action-tokens.md) | Policy becomes something connectors verify, not something the worker promises | An extra call per action; a signing key to protect; our own token service |
+| [Query the systems directly, no index](decisions/0004-live-sources-no-index.md) | Permissions and freshness are the source's own at the moment of the question; nothing is copied | Recall is only as good as each system's search |
+| [Chat-completions format behind our own interface](decisions/0005-openai-compatible-model-api.md) | A provider is a URL, a key and a name | Provider-specific features are out of reach; the newest OpenAI models need a second adapter |
+| [Workers hold no credentials](decisions/0006-credential-free-worker.md) | The process that reads untrusted text and runs the model is the likeliest to go wrong | Replies take one more hop |
+| [Our own agent loop](decisions/0007-own-agent-loop.md) | Pause, resume, tokens and untrusted results are in plain sight in one short file | We own retries and limits |
+| [Console roles from IdP groups](decisions/0008-console-roles-from-idp-groups.md) | No second directory to keep in step with HR | A change of group can take eight hours to apply |
+| [Drafts act only in the sandbox](decisions/0009-drafts-act-only-in-the-sandbox.md) | A team can test before the second person approves, without colleagues being the test | "Active" now depends on where a run started |
+| [A strict audience rule](decisions/0010-strict-audience-rule.md) | Nothing to keep in step, and never wrong in the unsafe direction | Most engineering answers arrive privately, one click from public |
+| [The mesh as runs for the same person](decisions/0011-mesh-as-runs-for-the-same-person.md) | Consulting another agent adds no access and no ability to act | Latency per hop; the consulted agent cannot ask back |
+
+## Trade-offs taken to fit the time
+
+These are shortcuts, not design positions. Each is small to change.
+
+- **Keycloak stands in for Foo's IdP**, and Foo's own systems keep their local logins. Identity
+  is matched by username across systems, which works because the seed is consistent.
+- **The last hop is impersonation.** Gitea and Redmine are called with an admin credential and
+  an "act as this user" header. The token path controls who can trigger that; it does not
+  remove the credential.
+- **Services authenticate with a shared secret**, and all processes use one database role.
+- **Restricted venues are recognised by type** (private channels and group messages), because
+  the seed has no label for "this channel is HR". A real deployment needs that label.
+- **The wiki is read through one service account** that sees what every employee sees, because
+  BookStack's API cannot act for a user. Restricted books are therefore invisible to agents.
+- **Two team groups stand in for auditors**, and the only platform admin is the system admin.
+- **Polling, not notifications**: workers and the surface poll Postgres every half second.
+- **One model alias.** Agents name an alias, but only `default` is wired.
+- **The quality suite judges with patterns**, not with a second model or a person.
+- **The stand-in model** used in CI understands three kinds of request. It proves the
+  pipeline, not the agents' usefulness.
+
+## What I would do differently in production
+
+**Identity and secrets**
+- Put chat and the source systems behind the same IdP, then replace our token service's trust
+  in "Mattermost says who posted" with IdP-issued delegation (token exchange with an actor
+  claim), and replace impersonation with per-user tokens the systems accept themselves.
+- Workload identity or mutual TLS between services; a database role per process, so the worker
+  cannot write the records the token service decides from; secrets in a vault; key rotation.
+
+**Data**
+- A retention schedule for stored conversations, agreed with Legal, and deletion on request.
+- A contract with the model provider for zero retention and a fixed region, or a hosted model.
+  A model gateway in front for keys, budgets, fallback and logging policy.
+- Anchor the audit chain outside the database and export it to the SIEM.
+
+**Scale and operations**
+- Kubernetes, with workers scaled on queue depth and age; PgBouncer; partition and archive
+  `runs`; `LISTEN/NOTIFY` instead of polling. The measured ceiling of about 59 runs per second
+  on one database is far above need, so a broker only if measurements ask for one.
+- One Mattermost plugin or a single gateway account instead of one websocket per bot, which
+  will not hold for hundreds of agents; the plugin also gives a side panel, message-menu
+  entries and streaming.
+- Budgets per run, agent and team; rate limits per person; alerts on refusal and error rates;
+  dashboards; a runbook for the kill switch.
+- Signed, scanned images; staged rollout; the quality suite on a schedule with a real model.
+
+**Governance**
+- Policy changes replayed against recorded decisions before they are published.
+- Access reviews: expiring grants go back to the source's owners; leavers lose sponsorship of
+  agents automatically.
+- A harder quality suite per agent, written by its team, as a gate on publishing a version.
+- Mark thread context from other people as untrusted, as results from sources already are.
+
+## What is not built
+
+Planned at some point in [PLAN.md](PLAN.md) and left out: the platform as an MCP server;
+scheduled routines and event triggers; drafting an agent from a description; policy replay;
+budgets and rate limits; a Grafana dashboard; a Responses API adapter; forms for skill
+parameters; adding a source from the console; IdP-issued service credentials; access review
+reminders; feedback buttons on answers; long-term memory; a search index; a Kubernetes
+deployment. The residual risks are listed in [THREAT_MODEL.md](THREAT_MODEL.md).
+
+## What I would do differently if I started again
+
+- **Find the audience problem on the first morning.** I designed "read as the asker" first and
+  only saw on day two that answering in a channel undoes it. It changed the surface, the
+  connectors' contract and the gateway. Looking at who can read what in the seed data before
+  designing would have shown it.
+- **Write the adversarial tests earlier.** While building the provisioner I found that an agent
+  named like a person would have been given a token for that person's chat account. That
+  class of bug is found by asking "what if this input is hostile" of every new process as it
+  is written, not at the end.
+- **Build less console and a harder quality suite.** The console is the largest part of the
+  code and the least interesting to this problem. A quality suite that can tell a strong model
+  from a cheap one would say more about whether the agents are any good.
+- **Decide database roles at the start.** The first residual risk in the threat model exists
+  because every process got the same connection string on day one.
+
+## Time, and how it was built
+
+- The brief suggests about one working day; three were given. This was built on two calendar
+  days, 13 and 14 November 2026, so it is well beyond a one-day scope, on purpose.
+- **The one-day version** is the state at the end of the first day: the token path (policy,
+  token service, connectors), the agent loop, mention and reply in Mattermost, the audit chain
+  and the restricted-venue refusal. Everything after that (approvals in chat, sign-in and the
+  console, the audience rule, skills, the mesh, the evaluations) builds on it without changing
+  it, which is the argument for building the security path first.
+- Most of the code was written with an AI coding assistant working under the guidelines in
+  [AGENTS.md](../AGENTS.md); the commits carry its co-author line. The scope and the main
+  choices (the three rules, Cedar, per-action tokens, the IdP, a server-rendered console) were
+  set by me.

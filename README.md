@@ -4,8 +4,9 @@ A platform that lets any team at Foo Corp run an AI coworker in Mattermost. The 
 answers from Foo's own systems with the asker's permissions, cites its sources with dates, and
 acts only within limits set by policy.
 
-> Status: work in progress (day 1 of 3). What is built today is listed in
-> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#status).
+> Start with [docs/DESIGN.md](docs/DESIGN.md): the decisions, the trade-offs, what would change
+> in production, and what is not built. What is built and how each part was verified is in the
+> [status table](docs/ARCHITECTURE.md#status).
 
 ```mermaid
 flowchart LR
@@ -30,9 +31,15 @@ Enforced by one mechanism: **no decision, no token; no token, no action.**
 
 | | |
 |---|---|
+| [docs/DESIGN.md](docs/DESIGN.md) | The write-up: decisions, trade-offs, production changes, what is not built, time spent |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | What is built, with diagrams |
-| [docs/PLAN.md](docs/PLAN.md) | Target design, scope, schedule, spike results |
-| [docs/decisions/](docs/decisions/) | Design decisions, trade-offs, what changes in production |
+| [docs/DEMO.md](docs/DEMO.md) | Ten minutes through the running system |
+| [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | What could go wrong, which control answers it, and the risks that remain |
+| [docs/SAFETY.md](docs/SAFETY.md) | 50 tested controls, generated from the test suite |
+| [evals/](evals/README.md) | Quality suite against the real model, with results for two models |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Load benchmark of the run pipeline |
+| [docs/decisions/](docs/decisions/) | One short record per design decision, with the alternatives |
+| [docs/PLAN.md](docs/PLAN.md) | The plan as it was written and tracked: scope, schedule, spike results |
 | [AGENTS.md](AGENTS.md) | Guidelines for AI coding agents working in this repo |
 | [TAKEHOME_TASK.md](TAKEHOME_TASK.md) | The brief |
 
@@ -73,6 +80,9 @@ people and their teams; every seeded person has the password `Foo-User-2026!`.
 
 A new agent created in the console gets its Mattermost bot by itself a few seconds after a
 second team member approves it.
+
+In `#town-square`, `@foo` is the front door: ask it anything and it consults the right team's
+agent for you. [docs/DEMO.md](docs/DEMO.md) walks through all of this in ten minutes.
 
 - **No model key?** `MODEL_DEFAULT=scripted scripts/compose.sh up -d worker` runs a rule-based
   stand-in that exercises the whole pipeline (it only understands "who owns X" and "open a
