@@ -131,3 +131,12 @@ def test_approval_never_grants_less_and_never_unlocks_deny(
         assert after.effect is Effect.DENY
     else:
         assert after.effect is Effect.ALLOW
+
+
+def test_standing_grant_allows_ordinary_writes_but_not_a_fresh_approval_ceiling(
+    engine: PolicyEngine,
+) -> None:
+    assert engine.decide(req("tickets.create"), standing=True).effect is Effect.ALLOW
+    assert engine.decide(req("tickets.close"), standing=True).effect is Effect.ASK
+    assert engine.decide(req("tickets.close"), approved=True).effect is Effect.ALLOW
+    assert engine.decide(req("tickets.delete"), standing=True).effect is Effect.DENY

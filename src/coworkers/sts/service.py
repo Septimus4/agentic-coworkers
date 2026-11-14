@@ -75,7 +75,8 @@ class TokenService:
             declined_by = await _declined(conn, run_id, call_id, digest)
             if declined_by:
                 return Denied(f"declined by {declined_by}")
-            approved = facts["standing_grant"] or await _approved(conn, run_id, call_id, digest)
+            approved = await _approved(conn, run_id, call_id, digest)
+            standing = facts["standing_grant"]
             decision = self._engine.decide(
                 Request(
                     agent=run["agent_id"],
@@ -90,6 +91,7 @@ class TokenService:
                     },
                 ),
                 approved=approved,
+                standing=standing,
             )
             decision_id = uuid4()
             await audit.append(
@@ -105,6 +107,7 @@ class TokenService:
                     "effect": decision.effect,
                     "policies": list(decision.policies),
                     "approved": approved,
+                    "standing": standing,
                     "call_id": call_id,
                 },
             )

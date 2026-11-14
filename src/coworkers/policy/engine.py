@@ -10,8 +10,8 @@ Three sets from two questions:
 2. Otherwise evaluate with ``approved = true``. Allowed -> ASK (a human must approve).
 3. Otherwise -> DENY.
 
-Callers never pass ``approved`` themselves. An approval that already exists is passed
-explicitly through :meth:`PolicyEngine.decide` and is checked by the token service.
+Callers never put approval into the context themselves. An approval or standing grant that
+already exists is passed explicitly to :meth:`PolicyEngine.decide` by the token service.
 """
 
 from __future__ import annotations
@@ -82,26 +82,35 @@ class PolicyEngine:
             raise FileNotFoundError(f"no .cedar policies in {directory}")
         return cls("\n".join(f.read_text() for f in files))
 
-    def decide(self, request: Request, *, approved: bool = False) -> Decision:
+    def decide(
+        self, request: Request, *, approved: bool = False, standing: bool = False
+    ) -> Decision:
         """Return the effect for ``request``.
 
-        ``approved=True`` means a verified human approval (or live standing grant) exists
-        for exactly this action; the answer is then ALLOW or DENY, never ASK.
+        ``approved`` means a verified human approval exists for exactly this call.
+        ``standing`` means a live standing grant covers this action. Policies see both as
+        ``context.approved``; only the first also sets ``context.approved_now``, which a
+        ceiling uses to demand a fresh decision every time.
         """
-        if approved:
-            allowed, policies = self._evaluate(request, approved=True)
-            return Decision(Effect.ALLOW if allowed else Effect.DENY, policies)
-
-        allowed, policies = self._evaluate(request, approved=False)
+        allowed, policies = self._evaluate(request, approved=approved, standing=standing)
         if allowed:
             return Decision(Effect.ALLOW, policies)
-        would_allow, ask_policies = self._evaluate(request, approved=True)
+        if approved:
+            return Decision(Effect.DENY, policies)
+        would_allow, ask_policies = self._evaluate(request, approved=True, standing=standing)
         if would_allow:
             return Decision(Effect.ASK, ask_policies)
         return Decision(Effect.DENY, policies)
 
-    def _evaluate(self, request: Request, *, approved: bool) -> tuple[bool, tuple[str, ...]]:
-        context = {**_SAFE_DEFAULTS, **request.context, "approved": approved}
+    def _evaluate(
+        self, request: Request, *, approved: bool, standing: bool
+    ) -> tuple[bool, tuple[str, ...]]:
+        context = {
+            **_SAFE_DEFAULTS,
+            **request.context,
+            "approved": approved or standing,
+            "approved_now": approved,
+        }
         result = cedarpy.is_authorized(
             {
                 "principal": f'Agent::"{_escape(request.agent)}"',

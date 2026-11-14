@@ -25,10 +25,11 @@ unless { context.grant_active };
 @id("platform.ceiling.no-delete")
 forbid (principal, action in [Action::"tickets.delete", Action::"code.delete_branch"], resource);
 
-// Ceiling "ask": these always need a human, whatever a team permits.
+// Ceiling "ask": these need a fresh human decision every time. A standing grant is not
+// enough, whatever a team permits.
 @id("platform.ceiling.ask.close-ticket")
 forbid (principal, action == Action::"tickets.close", resource)
-unless { context.approved };
+unless { context.approved_now };
 
 // Default: reading is allowed wherever the agent has a grant.
 @id("platform.default.read")
