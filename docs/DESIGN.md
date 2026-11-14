@@ -54,7 +54,7 @@ model obeys the injected instruction completely, and the platform still holds.
 | Documentation for each audience | A user guide by role, an integration API page with its OpenAPI reference, developer and operations guides, as a site served with the console at `/help` | Site build fails on broken links; smoke test fetches it | No search; no versioning |
 | Easy to use | Mention or direct message; skills as buttons; an emoji on any message runs a skill on it; follow-up buttons; approvals as cards with the exact payload | Smoke test through the real Mattermost | Forms for skill parameters, a slash command, streaming |
 | Authentication | People: OpenID Connect with PKCE against the IdP (Keycloak stands in) for the console; Mattermost's own identity in chat. Agents: a registered identity with an owner, and a bot account | Smoke test signs in through Keycloak as two people | Services still share one static secret |
-| Authorization | Cedar policies with three outcomes; a token per action; access to a source granted by the source's owners, with an end date; console rules as tested functions | Property tests on the policies; token and token-service tests; 64 controls in [SAFETY.md](SAFETY.md) | Policy replay against past decisions; access review reminders |
+| Authorization | Cedar policies with three outcomes; a token per action; access to a source granted by the source's owners, with an end date; console rules as tested functions | Property tests on the policies; token and token-service tests; 68 controls in [SAFETY.md](SAFETY.md) | Policy replay against past decisions; access review reminders |
 | Audit | Append-only log, each event committing to the previous one; who asked, which agent and version, which action, which policies decided, the outcome. No content. A console page that verifies the chain | Tamper test | Export; anchoring the chain outside the database |
 | Observability | One OpenTelemetry trace per request across all processes, GenAI conventions, no content in spans; metrics for runs, durations, queue wait, decisions, tokens; every run page links to its trace | Test with an in-memory exporter; checked in Tempo and Prometheus | A dashboard, alerts, logs tied to traces |
 | Scaling | Stateless processes around Postgres as the queue; a waiting run holds no worker; workers scale out; the surface runs as replicas with failover; a per-agent cap and a per-person rate limit share capacity between teams | [BENCHMARK.md](BENCHMARK.md): linear from 1 to 16 slots; about 59 runs per second with model time removed. Failover verified live | An autoscaler; token budgets per team; bots are not rebalanced between replicas |
@@ -62,7 +62,8 @@ model obeys the injected instruction completely, and the platform still holds.
 | Configuration and secrets | Masked secrets with no defaults, read from the environment or mounted files; production settings checked at start; read-only, unprivileged containers | Tests; containers checked live | A vault integration; key rotation with overlap |
 | Model and provider agnostic | One small interface; an adapter for the chat-completions format that most providers accept; a scripted model for tests | Run with two models; CI runs the whole system with no provider | A Responses API adapter; native adapters; more than one alias |
 | Tooling and integration | Each source is a manifest plus an MCP server that verifies the token. Three are built: wiki, tickets, code. Other programs ask agents through a small API with an OpenAPI description, as a signed-in person | Connector tests against Foo's seeded systems and the API through a real sign-in, in CI | The platform as an MCP server for IDE assistants; event triggers; schedules |
-| Mesh of team agents | One agent can consult another: for the same person, read-only, at most two levels, four times per request; a front-door agent that finds the right team's agent | Mesh tests; verified live, one trace across both agents | Directory search beyond 25 agents; a token budget per chain |
+| Mesh of team agents | One agent can consult another: for the same person, read-only, at most two levels, four times per request; a front-door agent that finds the right team's agent. The directory is searched, not listed (eight agents shown, the rest by `agents.find`), and a consulted agent can ask one question back | Mesh tests with 34 agents; verified live with the real model, one trace across both agents | Search by meaning, not words; a token budget per chain |
+| Context management | A budget per model call (16,000 tokens by default), far below any window; every input is bounded where it enters; old results are cleared to their titles, links and dates, never summarised by a model | Property tests; verified live with the budget forced to 3,000 tokens: three results cleared, every source still cited | A budget per run and per team; a tokenizer instead of an estimate; excerpts chosen for the question |
 | CI/CD | GitHub Actions: format, lint, types, tests, the safety gate; a second job builds the images, starts Foo's systems from the seed, and runs the connector tests and the end-to-end test | Green on a clean clone, about five minutes | No delivery: images are not published, scanned or deployed |
 | Evaluations and benchmarks | Safety suite as a hard gate; per-agent checks as a gate on publishing; a quality suite of 16 questions against the real model with a baseline; a load benchmark | Reports in the repo | The quality suite is too easy: both models tried scored 16 of 16 |
 
@@ -82,7 +83,9 @@ Each has a short record in [decisions/](decisions/) with the alternatives.
 | [Console roles from IdP groups](decisions/0008-console-roles-from-idp-groups.md) | No second directory to keep in step with HR | A change of group can take eight hours to apply |
 | [Drafts act only in the sandbox](decisions/0009-drafts-act-only-in-the-sandbox.md) | A team can test before the second person approves, without colleagues being the test | "Active" now depends on where a run started |
 | [A strict audience rule](decisions/0010-strict-audience-rule.md) | Nothing to keep in step, and never wrong in the unsafe direction | Most engineering answers arrive privately, one click from public |
-| [The mesh as runs for the same person](decisions/0011-mesh-as-runs-for-the-same-person.md) | Consulting another agent adds no access and no ability to act | Latency per hop; the consulted agent cannot ask back |
+| [The mesh as runs for the same person](decisions/0011-mesh-as-runs-for-the-same-person.md) | Consulting another agent adds no access and no ability to act | Latency per hop; the consulted agent cannot propose a change |
+| [A searched directory, and a question back as an answer](decisions/0016-a-searched-directory-and-a-question-back.md) | The directory costs eight lines per model call however many agents exist; a question back needs no new state and no new cap | Word search misses synonyms; after a question back the consulted agent reads its sources again |
+| [A context budget kept by clearing](decisions/0017-a-context-budget-kept-by-clearing.md) | A model call has a known upper size; clearing costs no model call and cannot turn source text into instructions; citations survive | The text of early results is gone from the model's view and may be read again; sizes are estimates |
 | [Checks on the record, as a gate on publishing](decisions/0015-checks-on-the-record-as-a-publishing-gate.md) | A reviewer approves behaviour that was observed, not a text diff; grading on actions and decisions shows teammates nothing that was read in the runner's name | Checks cannot say whether an answer is right; each run costs model calls; a pass is one sample |
 
 ## Trade-offs taken to fit the time
@@ -102,7 +105,8 @@ These are shortcuts, not design positions. Each is small to change.
 - **Two team groups stand in for auditors**, and the only platform admin is the system admin.
 - **Polling, not notifications**: workers and the surface poll Postgres every half second.
 - **Limits are counts, not budgets.** A per-agent cap and a per-person rate limit share the
-  workers fairly; nothing limits tokens or money per team.
+  workers fairly, and a context budget bounds one model call; nothing limits tokens or money
+  per run or per team.
 - **Surface replicas fail over but do not balance**: the first replica holds every bot.
 - **The quality suite judges with patterns**, not with a second model or a person.
 - **The stand-in model** used in CI understands three kinds of request. It proves the
@@ -156,9 +160,10 @@ deployment. The residual risks are listed in [THREAT_MODEL.md](THREAT_MODEL.md).
 **Not verified.** The final review read the token service, the action gateway, the loop, the
 queue, the worker, delivery and the console's change handlers. It did not read the
 connectors, the mesh, skills, the provisioner or the console's pages in full. Test coverage
-was not measured. The checks feature was added after that review and was not part of it. The
-quality suite (16 of 16 on two models) was run before the last changes to
-policy and prompt wording, and not again. The load benchmark was re-run and is unchanged.
+was not measured. The checks feature was added after that review and was not part of it;
+neither were the directory search, the question back and the context budget. The quality
+suite (16 of 16 on two models) was run before the last changes to policy and prompt wording
+and before the context budget, and not again. The load benchmark was re-run and is unchanged.
 
 ## What I would do differently if I started again
 
@@ -190,9 +195,13 @@ policy and prompt wording, and not again. The load benchmark was re-run and is u
   sign-in and the console, the audience rule, skills, the mesh, the API, the evaluations)
   builds on it without changing it, which is the argument for building the security path
   first: stopping at any point would have left something that could be submitted.
-- **One addition came after that day.** The per-agent checks
+- **Additions after that day.** The per-agent checks
   ([decision 0015](decisions/0015-checks-on-the-record-as-a-publishing-gate.md)) were built
   by the AI assistant working unattended overnight into 15 November, from a one-line brief.
+  On 15 November I asked for three more, which it built that day: the searched directory and
+  the question back in the mesh
+  ([0016](decisions/0016-a-searched-directory-and-a-question-back.md)), and the context
+  budget ([0017](decisions/0017-a-context-budget-kept-by-clearing.md)).
 - **What the speed cost.** I directed and checked the work but did not read every line. The
   review at the end found six real defects, one of them a security bug; the areas it did not
   cover are listed below.

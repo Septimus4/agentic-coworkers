@@ -21,3 +21,5 @@ old ones, supersede them.
 | [0013](0013-documentation-site-served-with-the-console.md) | The documentation is a site built from `docs/`, served with the console |
 | [0014](0014-team-choices-as-policies-under-platform-ceilings.md) | A team's choices for its agent are policies, under the platform's ceilings |
 | [0015](0015-checks-on-the-record-as-a-publishing-gate.md) | An agent's checks assert on the record, change nothing, and gate publishing |
+| [0016](0016-a-searched-directory-and-a-question-back.md) | The mesh at scale: the directory is searched, and a question back is an answer |
+| [0017](0017-a-context-budget-kept-by-clearing.md) | A context budget per model call, kept by clearing old results |

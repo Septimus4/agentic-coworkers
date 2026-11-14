@@ -52,7 +52,7 @@ its team approves it.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | What is built, with diagrams |
 | [docs/DEMO.md](docs/DEMO.md) | Fifteen minutes through the running system |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | What could go wrong, which control answers it, and the risks that remain |
-| [docs/SAFETY.md](docs/SAFETY.md) | 64 tested controls, generated from the test suite |
+| [docs/SAFETY.md](docs/SAFETY.md) | 68 tested controls, generated from the test suite |
 | [evals/](evals/README.md) | Quality suite against the real model, with results for two models |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Load benchmark of the run pipeline |
 | [docs/decisions/](docs/decisions/) | One short record per design decision, with the alternatives |
@@ -104,7 +104,13 @@ second team member approves it. On any agent's page, a member of its team can pr
 checks**: the agent is asked its team's test questions, as that person, and nothing is changed.
 
 In `#town-square`, `@foo` is the front door: ask it anything and it consults the right team's
-agent for you. [docs/DEMO.md](docs/DEMO.md) walks through all of this in fifteen minutes.
+agent for you. If that agent needs one more fact, you get its question instead of a guess.
+[docs/DEMO.md](docs/DEMO.md) walks through all of this in fifteen minutes.
+
+Every model call is kept within a small context budget, far below the model's window: each
+input is bounded where it enters, an agent is shown only the other agents that fit the
+question, and when a run reads a lot its older results are cleared down to their titles,
+links and dates ([how](docs/ARCHITECTURE.md#context-what-a-model-call-may-hold)).
 
 - **No model key?** `MODEL_DEFAULT=scripted scripts/compose.sh up -d worker` runs a rule-based
   stand-in that exercises the whole pipeline (it only understands "who owns X" and "open a

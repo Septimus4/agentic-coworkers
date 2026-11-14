@@ -64,6 +64,7 @@ Set in `.env` (or the environment of a service). Defaults are in `src/coworkers/
 | `SECRETS_DIR` | Directory with one file per secret, named after it (`service_secret`, …) | unset |
 | `PLATFORM_DB_PASSWORD` | Password of the platform database in Compose | `coworkers` |
 | `RUN_MAX_STEPS` | Model turns one run may take | `12` |
+| `RUN_CONTEXT_TOKENS` | What one model call may hold. Older results are cleared to fit; keep it far below the model's window | `16000` |
 | `RUN_LEASE_SECONDS` | How long a worker may hold a run without renewing | `60` |
 | `SCRIPTED_DELAY_MS` | Latency the stand-in model simulates per call, for load tests | `0` |
 | `CONSOLE_URL` | The console's address as browsers see it | `http://localhost:8000` |
@@ -148,6 +149,7 @@ Grafana is at http://localhost:3001 (Explore → Tempo for traces, Prometheus fo
 | `coworkers.runs` by `outcome` | A growing share of failures |
 | `coworkers.decisions` by `effect` | A jump in `deny`: a policy change, a missing grant, or an agent being steered |
 | `gen_ai.client.token.usage` | Cost |
+| `coworkers.context.results_cleared` | Rising: runs read more than the context budget holds. Look at the agents concerned before raising `RUN_CONTEXT_TOKENS` |
 
 No dashboard or alert rules are shipped. Logs are plain text on standard output and are not
 linked to traces.
@@ -169,6 +171,8 @@ the next action.
 | Runs fail at once | Model endpoint unreachable or key missing | `scripts/compose.sh logs worker` |
 | Worker logs connection errors to the model | Containers have no outbound route | `sysctl net.ipv4.ip_forward` must be `1` on the host |
 | Every action is refused | Token service cannot read its records, or a connector's grant ended | The run page lists the policy that refused |
+| An agent reads the same page twice in one run | The page was cleared from its conversation to fit the context budget | The run's page shows how many results were cleared; `RUN_CONTEXT_TOKENS` |
+| The front door says no agent fits | The right agent's one-line description does not use the words people ask with | The agent's page → **Change** → **What it is for** |
 | A version cannot be approved | Its checks have not all passed for that version | The **Checks** table on the agent's page shows what the agent did per check |
 | A new agent has no bot | `provisioner` down, or the name belongs to a person | The agent's page shows the error |
 | Console sign-in loops or fails | Keycloak still starting, or realm not imported | `scripts/compose.sh logs keycloak` |

@@ -775,7 +775,7 @@ the tools of sources they hold a live grant for.
 | Sharing capacity: per-agent cap, per-person rate limit; surface replicas with failover | Built, tested; failover and two replicas verified live |
 | Configuration: masked secrets with no defaults, `SECRETS_DIR`, production checks, hardened containers | Built, tested; containers verified live |
 | Checks per agent version: written by the team, run as a dry run against the real systems, graded from the audit log, a gate on publishing | Built, tested (`tests/test_checks.py`, `tests/test_console.py`); verified live with the stand-in and the real model, and by `scripts/smoke.py`. Not re-run on a schedule; answers are not judged |
-| Safety suite: 64 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
+| Safety suite: 68 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
 | Quality suite against the real model, baseline, two-model comparison | Built; run on demand; results in [evals/](../evals/README.md) |
 | Load benchmark | Built; results in [BENCHMARK.md](BENCHMARK.md) |
 | Threat model, design write-up, demo script | Written: [THREAT_MODEL.md](THREAT_MODEL.md), [DESIGN.md](DESIGN.md), [DEMO.md](DEMO.md). The residual risks in the threat model are not mitigated |

@@ -104,6 +104,10 @@ A source is an MCP server that accepts only the platform's per-action tokens, pl
      restricted.
    - Raise `NoAccess` when the system refuses that person. Never fall back to a broader
      credential.
+   - Keep results small: a search returns a few items with a short excerpt, a read returns
+     one capped page. Put long text in one field (`text`) and keep ids, titles, links and
+     dates short: when a run's conversation outgrows its context budget, long fields of
+     older results are cleared and short ones stay (`agent/context.py`).
 2. **Register it** in `connectors/__main__.py` and add a service in
    `deploy/compose.platform.yml` with its own secrets file (written by `bootstrap.py`).
 3. **Add the manifest** `sources/<name>.yaml`:

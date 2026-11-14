@@ -208,7 +208,7 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
 
 | Kind | Where | Runs |
 |---|---|---|
-| 64 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
+| 68 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
 | Connectors enforce the systems' own permissions | `tests/test_connectors.py` against the seeded stack | CI `stack` job |
 | The whole path through Mattermost, Redmine and the console | `scripts/smoke.py` | CI `stack` job |
 | A real model facing a planted injection | `evals/cases.yaml`, case `injection-in-a-ticket` | On demand |
