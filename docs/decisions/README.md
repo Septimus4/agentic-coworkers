@@ -18,3 +18,4 @@ old ones, supersede them.
 | [0010](0010-strict-audience-rule.md) | A strict audience rule, with sharing left to the asker |
 | [0011](0011-mesh-as-runs-for-the-same-person.md) | The mesh: a consulted agent is a run of its own, for the same person, read-only |
 | [0012](0012-integration-api-as-the-person.md) | The integration API acts as a signed-in person and cannot approve |
+| [0013](0013-documentation-site-served-with-the-console.md) | The documentation is a site built from `docs/`, served with the console |

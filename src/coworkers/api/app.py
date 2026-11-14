@@ -69,15 +69,27 @@ app.add_middleware(
 )
 app.mount("/static", StaticFiles(directory=views.STATIC), name="static")
 app.mount("/api/v1", v1.app)
+if get_settings().help_dir.is_dir():
+    app.mount("/help", StaticFiles(directory=get_settings().help_dir, html=True), name="help")
 app.include_router(auth.router)
 app.include_router(views.router)
 app.include_router(actions.router)
+
+
+# The documentation site is static files generated from this repository, with no user data.
+# Its generator relies on inline scripts, which the console's own policy forbids.
+HELP_POLICY = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'"
+)
 
 
 @app.middleware("http")
 async def harden(request: Request, call_next: Any) -> Response:
     response = await call_next(request)
     response.headers.update(auth.security_headers(get_settings()))
+    if request.url.path.startswith("/help/"):
+        response.headers["Content-Security-Policy"] = HELP_POLICY
     return response
 
 

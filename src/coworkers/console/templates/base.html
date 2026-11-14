@@ -21,6 +21,7 @@
       {% if can_see_audit %}<a href="/audit" class="{{ 'here' if here.startswith('/audit') }}">Audit</a>{% endif %}
     </nav>
     <div class="who">
+      {% if has_help %}<a href="/help/">Help</a>{% endif %}
       <span title="{{ user.teams|sort|join(', ') }}">{{ user.name }}{% if user.is_admin %} · admin{% elif user.is_auditor %} · auditor{% endif %}</span>
       <form method="post" action="/auth/logout">{{ csrf() }}<button class="link">Sign out</button></form>
     </div>

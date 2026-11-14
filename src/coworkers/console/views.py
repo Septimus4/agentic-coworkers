@@ -118,6 +118,7 @@ async def page(request: Request, user: User, name: str, **context: Any) -> Respo
             "waiting_count": sum(len(items) for items in waiting.values()),
             "flash": request.session.pop("flash", None),
             "can_see_audit": access.can_see_audit(user),
+            "has_help": get_settings().help_dir.is_dir(),
             **context,
         },
     )

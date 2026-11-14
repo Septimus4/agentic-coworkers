@@ -263,6 +263,7 @@ def main() -> None:
     check(asker.get(f"/agents/{AGENT}/edit").status_code == 403, f"{USER} cannot change it")
     check(owner.get(f"/agents/{AGENT}/edit").status_code == 200, f"{OWNER}, on its team, can")
     check(asker.get("/audit").status_code == 403, "neither is an auditor")
+    check(asker.get("/help/").status_code == 200, "the documentation is served with the console")
     run_page = re.search(r'href="(/runs/[0-9a-f-]+)"', asker.get("/runs?mine=true").text)
     check(run_page is not None, f"{USER} finds their own run")
     assert run_page is not None

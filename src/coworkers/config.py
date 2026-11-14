@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     auditor_groups: tuple[str, ...] = ("/teams/team-legal-compliance", "/teams/team-eng-audit-log")
 
     policy_dir: Path = Path("policies")
+    help_dir: Path = Path("website/build")  # the built documentation site, if present
 
     # Run limits
     run_lease_seconds: int = 60
