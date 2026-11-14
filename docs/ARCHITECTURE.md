@@ -56,9 +56,9 @@ Credentials are split so that no single process can act alone:
 
 | Process | Holds | Cannot do |
 |---|---|---|
-| Surface | Bot tokens (encrypted at rest) | Call a model or any source system |
-| Worker | Model API key, a service secret for the API | Post to chat, sign tokens, reach a source without a token |
-| API / token service | Token signing key | Reach chat or source systems |
+| Surface | Bot tokens (encrypted at rest), button-signing key | Call a model or any source system |
+| Worker | Model API key, a service secret for the API | Post to chat, sign tokens, approve its own requests, reach a source without a token |
+| API / token service | Token signing key, button-signing key | Reach chat or source systems |
 | Connector | One system's credential | Act without a valid token for itself, that action and those arguments |
 
 ## Life of a question
@@ -122,6 +122,43 @@ flowchart TD
 
 The worker sends only identifiers. Who asked, where, and what the agent may use are read from
 the platform's own tables, so a worker cannot claim wider access for itself.
+
+## Approving an action
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as lee.kowalski
+  participant MM as Mattermost
+  participant SF as Surface
+  participant API as API
+  participant PG as Postgres
+  participant W as Worker
+  participant STS as Token service
+  participant C as tickets connector
+
+  W->>STS: token for tickets.create(args)
+  STS-->>W: needs approval (policy says ask)
+  W->>PG: outbox approval card · run waiting_approval
+  Note over W: worker is free
+  SF->>MM: card with the exact arguments and signed buttons
+  U->>MM: clicks Approve
+  MM->>API: POST /mattermost/actions (user, signed context)
+  API->>API: verify button signature · clicker is the named approver
+  API->>PG: approval approved · audit · run queued
+  API-->>MM: replace card with "approved by lee.kowalski"
+  W->>PG: claim run, load conversation
+  W->>STS: token for the same call and arguments
+  STS-->>W: JWT bound to the approved argument hash
+  W->>C: create ticket
+  C-->>W: ticket #653, created as lee.kowalski
+  W->>PG: outbox reply · run done
+```
+
+Buttons are signed with a key held only by the surface and the API. A worker cannot forge a
+click, and a click by anyone other than the named approver is answered with a private notice
+and changes nothing. "Approve, and allow for 30 days" writes a standing grant; a policy ceiling
+can still demand a fresh decision every time (`context.approved_now`).
 
 ## Run states
 
@@ -210,9 +247,10 @@ the tools of sources they hold a live grant for.
 | Agent loop, action gateway, idempotent writes | Built, tested |
 | Mattermost surface: mention, DM, restricted-channel refusal | Built, verified by hand |
 | Worker | Built, verified by hand |
-| Approval buttons in chat | Not built: approvals are requested as text and decided in the database |
+| Approval cards with signed buttons, standing grants | Built, tested; verified end to end in containers with the stand-in model (ticket created in Redmine as the asker) |
 | Console, Keycloak sign-in | Not built: realm file is generated, Keycloak not yet started |
 | Reactions, skill buttons and forms, audience rule (DM fallback) | Not built |
 | Mesh (`ask_agent`, directory) | Not built |
 | Tracing and dashboard, evals, load benchmark | Not built |
-| Containers for the platform processes | Not built: processes run on the host for now |
+| Containers for the platform processes | Built: one image, one compose service per process, each with only its own secrets |
+| Rule-based stand-in model (`MODEL_DEFAULT=scripted`) | Built: runs the whole pipeline with no provider, for CI and load |

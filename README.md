@@ -36,25 +36,30 @@ Enforced by one mechanism: **no decision, no token; no token, no action.**
 | [AGENTS.md](AGENTS.md) | Guidelines for AI coding agents working in this repo |
 | [TAKEHOME_TASK.md](TAKEHOME_TASK.md) | The brief |
 
-## Run it (development)
+## Run it
 
 Needs Docker with Compose, [uv](https://docs.astral.sh/uv/), and about 3.5 GB of free memory.
 
 ```sh
-cp .env.example .env        # add OPENAI_API_KEY and a model that supports tools, e.g. gpt-5.5
-docker compose -p takehome -f docker-compose.yml -f deploy/compose.platform.yml up -d --wait \
-  postgres mattermost gitea wiki redmine platform-db
-uv sync
-uv run python -m coworkers.bootstrap   # once: Mattermost settings, connector credentials
-scripts/dev-up.sh                      # API, connectors, surface, worker
+cp .env.example .env                    # add OPENAI_API_KEY and a model with tool support, e.g. gpt-5.5
+docker compose -p takehome up -d --wait # Foo Corp's systems, restored from seed/
+uv sync && uv run python -m coworkers.bootstrap   # once: settings, credentials, wiki service account
+scripts/compose.sh up -d --wait api tickets code wiki-connector surface worker
 ```
 
 Then open Mattermost at http://localhost:8065, sign in as `lee.kowalski` / `Foo-User-2026!`,
-and in `#eng-all` write `@eng-oncall who owns billing?`.
+and in `#eng-all` write `@eng-oncall who owns billing?`. In `#incidents`, ask it to open a
+postmortem ticket and you will get an approval card.
 
-Stop with `scripts/dev-down.sh`. Checks: `uv run ruff check . && uv run pyright && uv run pytest -q`.
-
-The platform processes run on the host for now; containers for them come next.
+- **No model key?** `MODEL_DEFAULT=scripted scripts/compose.sh up -d worker` runs a rule-based
+  stand-in that exercises the whole pipeline (it only understands "who owns X" and "open a
+  ticket for X").
+- **Image build cannot download packages?** Some hosts give the build sandbox no DNS. Set
+  `BUILD_NETWORK=host` in `.env` and build again.
+- **Containers need outbound internet** to reach the model. If the worker logs connection
+  errors, check `sysctl net.ipv4.ip_forward` on the host; Docker needs it to be `1`. As a
+  fallback, `scripts/dev-up.sh` runs the platform processes on the host instead.
+- **Checks:** `uv run ruff check . && uv run pyright && uv run pytest -q`
 
 ---
 

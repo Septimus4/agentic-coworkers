@@ -44,7 +44,8 @@ src/coworkers/
   agent/         loop, action gateway, system prompt
   connectors/    MCP servers: tickets (Redmine), code (Gitea), wiki (BookStack)
   surface/       Mattermost surface: intake, venue floor, outbox delivery
-  api/           control plane API (token endpoint; console will live here)
+  api/           control plane API (token endpoint, approval callback; console will live here)
+  approvals.py   human decisions: signed buttons, approver check, standing grants
   worker.py      claims runs, runs the loop
   sync.py        loads manifests into the registry, provisions bots
   bootstrap.py   one-off setup against the Foo stack
@@ -63,11 +64,15 @@ uv run pyright
 uv run pytest -q                          # all tests
 uv run pytest -q tests/test_policy.py     # one file
 
-# Run it
-docker compose -p takehome -f docker-compose.yml -f deploy/compose.platform.yml up -d --wait postgres mattermost gitea wiki redmine platform-db
-uv run python -m coworkers.bootstrap      # once per fresh stack
-scripts/dev-up.sh                         # API, connectors, sync, surface, worker; logs in .run/
-scripts/dev-down.sh
+# Run it (containers)
+docker compose -p takehome up -d --wait   # Foo's stack
+uv run python -m coworkers.bootstrap      # once per fresh stack; writes deploy/.secrets/*.env
+scripts/compose.sh up -d --wait api tickets code wiki-connector surface worker
+scripts/compose.sh logs -f worker         # scripts/compose.sh = compose with the platform overlay
+docker build --network=host -t coworkers:dev .   # rebuild after code changes
+
+# Or on the host, for quick iteration
+scripts/dev-up.sh ; scripts/dev-down.sh   # logs in .run/
 ```
 
 All four checks (format, lint, types, tests) must pass before a commit. CI runs the same.
@@ -96,7 +101,11 @@ All four checks (format, lint, types, tests) must pass before a commit. CI runs 
 - `tests/test_connectors.py` runs against the live Foo stack with real tokens and skips when
   the stack or `deploy/.secrets/connectors.env` is missing. It does not run in CI yet.
 - Model tests never call a provider. Use `ScriptedModel`; do not add tests that need an API key.
-- Hand-verified end to end: `@eng-oncall who owns billing?` in `#eng-all` as `lee.kowalski`.
+- Hand-verified end to end with the real model: `@eng-oncall who owns billing?` in `#eng-all`
+  as `lee.kowalski`. With the stand-in model in containers: a ticket request in `#incidents`,
+  approval by button, ticket created in Redmine as the asker.
+- `MODEL_DEFAULT=scripted` selects `rule_based` in `model/scripted.py`: use it for end-to-end
+  checks that must not depend on a provider.
 
 ## Things that will bite you
 
@@ -116,6 +125,13 @@ All four checks (format, lint, types, tests) must pass before a commit. CI runs 
 - **Leadership data does not exist in the seed.** The only channel admin is the system admin.
   Do not derive owners from channel admins.
 - **Ports 8080 and 8081 are taken on the main dev machine.** Keycloak is published on 8180.
+- **The main dev machine has `net.ipv4.ip_forward = 0`**, so containers there cannot reach the
+  internet: image builds need `--network=host` and the containerised worker cannot call a real
+  model. Use `MODEL_DEFAULT=scripted` for container runs, or `scripts/dev-up.sh` for real-model
+  runs, until the user enables forwarding. Do not change host network settings yourself.
+- **Secrets are one file per process** under `deploy/.secrets/`. When a process needs a new
+  secret, add it to that process's file in `bootstrap.py` and its `env_file` in the compose
+  overlay. Never give the worker `surface.env`, `actions.env` or a connector's file.
 - **Secrets** live in `.env` and `deploy/.secrets/`, both git-ignored. Never print, log or
   commit them. Never put real names of people or customers from outside this repo into it.
 
