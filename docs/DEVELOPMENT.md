@@ -193,6 +193,20 @@ attacker wants: see `tests/test_redteam.py`.
 More pitfalls, with their causes, are under "Things that will bite you" in
 [AGENTS.md](../AGENTS.md).
 
+## The documentation site
+
+The Markdown files in `docs/` are also a site, built with Docusaurus from `website/` and
+served by the API at `/help` (the console links to it). The image build runs it, and a broken
+link between pages fails the build.
+
+```sh
+cd website && npm install && npm start     # live preview on http://localhost:3000/help/
+```
+
+Write for both: plain Markdown that reads well on GitHub. Mermaid for diagrams, no MDX, and
+add a new page to `website/sidebars.js`. Links to files outside `docs/` are turned into links
+to the repository.
+
 ## Where the documentation lives
 
 | Document | Change it when |

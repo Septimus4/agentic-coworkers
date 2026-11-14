@@ -12,7 +12,7 @@ and the platform overlay (`deploy/compose.platform.yml`).
 
 | Service | What it does | Holds | Scale |
 |---|---|---|---|
-| `api` | Token service, button callback, console, integration API | Token signing key, button key, IdP client secret | Stateless; several behind a load balancer |
+| `api` | Token service, button callback, console, integration API, this documentation at `/help` | Token signing key, button key, IdP client secret | Stateless; several behind a load balancer |
 | `worker` | Claims runs and runs the model | Model key, service secret | `--scale worker=N` |
 | `surface` | Listens in Mattermost, delivers answers | Bot tokens (encrypted at rest), button key | One per bot connection today |
 | `tickets`, `code`, `wiki-connector` | MCP servers in front of Redmine, Gitea, BookStack | That system's credential only | Stateless |
@@ -71,8 +71,10 @@ Set in `.env` (or the environment of a service). Defaults are in `src/coworkers/
 
 ## Secrets
 
-`bootstrap` generates them under `deploy/.secrets/`, one file per process, and never
-overwrites an existing one. The directory and `.env` are git-ignored.
+`bootstrap` generates them under `deploy/.secrets/`, one file per process, and keeps the
+platform's own secrets when it runs again. It does issue new credentials for the three
+connectors each time, so restart `tickets`, `code` and `wiki-connector` after rerunning it.
+The directory and `.env` are git-ignored.
 
 | File | Contents | Read by |
 |---|---|---|
@@ -100,8 +102,14 @@ issues new ones. There is no overlap period for the old key; see the production 
   scripts/compose.sh up -d --scale worker=4 worker
   ```
 - A run that waits for a person or another agent holds no worker.
-- A worker that dies loses nothing: its runs become claimable when the lease runs out, and
-  writes are not repeated because each action is recorded before its result is used.
+- A worker that dies loses nothing: its runs become claimable when the lease runs out. The
+  conversation is saved before each action and every action is recorded, so the next worker
+  continues where it stopped and does not repeat a change. A run that kills its worker three
+  times is ended with an apology to the person.
+- On `SIGTERM` a worker stops taking runs and finishes the ones in hand (30 s grace in
+  Compose).
+- If Mattermost is briefly unreachable, answers wait and are retried every 15 seconds for
+  ten minutes; after that they are dropped and logged.
 
 ## What to watch
 

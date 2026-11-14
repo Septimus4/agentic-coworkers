@@ -168,7 +168,10 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
 10. **Identity is matched by username** across Mattermost, Gitea, Redmine and the IdP. In the
     seed they agree. Production: the IdP's subject, mapped per system.
 11. **Roles can be eight hours stale** in the console, and there is no back-channel logout.
-12. **This is a development deployment**: Keycloak in dev mode with a default admin password,
+12. **The documentation shares the console's origin** and is served with a looser content
+    policy (its generator needs inline scripts). It is static and built from this repository,
+    with no user data. Production: serve it from its own host.
+13. **This is a development deployment**: Keycloak in dev mode with a default admin password,
     seeded demo passwords, secrets in files, no TLS, images not scanned.
 
 ## What was checked, and how

@@ -530,6 +530,8 @@ the tools of sources they hold a live grant for.
 | Skills: menu, buttons under answers, emoji on a message | Built, tested; verified live by `scripts/smoke.py` |
 | Skill forms (parameters in a dialog) | Not built |
 | Integration API (`/api/v1`) with an OpenAPI description, IdP access tokens, device sign-in script | Built, tested; verified live and by `scripts/smoke.py`. No rate limits, no streaming |
+| Documentation site (Docusaurus over `docs/`, served at `/help`, linked from the console) | Built; broken links fail the image build; checked by `scripts/smoke.py` |
+| Run reliability: one reply per run, conversation saved before each action, graceful worker stop, delivery retried when chat is down | Built, tested (`tests/test_worker.py`, `tests/test_loop.py`, `tests/test_queue.py`, `tests/test_audience.py`) |
 | Mesh: `agents.ask`, front door `@foo`, four seeded agents | Built, tested; verified live with the real model. No directory search beyond 25 agents; token budget per chain not built |
 | Workers handle several runs at once (`WORKER_CONCURRENCY`, default 4) | Built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |

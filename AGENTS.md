@@ -70,6 +70,7 @@ tests/           one file per module; tests marked `safety` feed docs/SAFETY.md
 evals/           quality cases and runner (real model), baseline, reports
 docs/            ARCHITECTURE.md, DESIGN.md, THREAT_MODEL.md, SAFETY.md (generated), DEMO.md,
                  BENCHMARK.md, PLAN.md, decisions/
+website/         Docusaurus site over docs/, built into the image and served at /help
 deploy/          compose overlay; .secrets/ and keycloak/ are generated and git-ignored
 ```
 
@@ -107,6 +108,8 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   updates `docs/ARCHITECTURE.md` in the same commit, including its status table. Diagrams are
   Mermaid, in the Markdown, never images. A design choice with a real alternative gets a short
   record in `docs/decisions/`.
+- **Docs are also a site.** A new page in `docs/` goes into `website/sidebars.js`. Keep pages
+  plain Markdown (no MDX); a broken link between pages fails the image build.
 - **Keep the threat model true.** A new process, credential or trust boundary, and any change
   that closes or opens one of its residual risks, updates `docs/THREAT_MODEL.md` in the same
   commit. A new control gets a `safety` test and its row there.

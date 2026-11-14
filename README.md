@@ -70,6 +70,10 @@ and try, in `#eng-all` or `#incidents`:
 - Put the 🎫 emoji (`:ticket:`) on any message: it drafts a ticket about that message and asks
   you to approve the exact fields before anything is created, in your name.
 
+**The documentation** is served with the platform at http://localhost:8000/help/ (user guide,
+integration API with its reference, developer and operations guides), and the console links to
+it. The same pages are in [docs/](docs/index.md).
+
 **The console** is at http://localhost:8000. Sign-in goes through Keycloak, which holds Foo's
 people and their teams; every seeded person has the password `Foo-User-2026!`.
 

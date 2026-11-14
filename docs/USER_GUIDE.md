@@ -10,7 +10,8 @@ connected system, and auditors. No technical background needed.
 - [Questions people ask](#questions-people-ask)
 
 The console is at http://localhost:8000 in this setup. You sign in with your normal company
-account; there is no separate password.
+account; there is no separate password. **Help**, at the top right of the console, opens
+this documentation.
 
 ## What an agent is
 
