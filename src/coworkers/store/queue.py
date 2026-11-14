@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from psycopg import AsyncConnection
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
@@ -66,7 +67,10 @@ async def enqueue(
 
 
 async def claim(pool: Pool, *, worker: str, lease_seconds: int) -> DictRow | None:
-    """Take the oldest run that is queued, or running with an expired lease."""
+    """Take the oldest run that is queued, or running with an expired lease.
+
+    ``attempts`` counts claims. A run past ``MAX_ATTEMPTS`` keeps killing its worker; the
+    caller ends it with an apology instead of running it again."""
     async with pool.connection() as conn:
         cur = await conn.execute(
             """
@@ -84,15 +88,7 @@ async def claim(pool: Pool, *, worker: str, lease_seconds: int) -> DictRow | Non
             """,
             (worker, lease_seconds),
         )
-        run = await cur.fetchone()
-        if run and run["attempts"] > MAX_ATTEMPTS:
-            await conn.execute(
-                "UPDATE runs SET state = 'failed', error = 'too many attempts', "
-                "finished_at = now(), locked_by = NULL WHERE id = %s",
-                (run["id"],),
-            )
-            return None
-        return run
+        return await cur.fetchone()
 
 
 async def heartbeat(pool: Pool, run_id: UUID, *, worker: str, lease_seconds: int) -> bool:
@@ -107,14 +103,32 @@ async def heartbeat(pool: Pool, run_id: UUID, *, worker: str, lease_seconds: int
 
 
 async def finish(
-    pool: Pool, run_id: UUID, *, worker: str, usage: Mapping[str, Any], error: str | None = None
-) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(
+    pool: Pool,
+    run_id: UUID,
+    *,
+    worker: str,
+    usage: Mapping[str, Any],
+    error: str | None = None,
+    reply: str | None = None,
+) -> bool:
+    """End the run and leave its reply for the surface, in one transaction.
+
+    False if this worker no longer holds the run (its lease ran out and another took over):
+    nothing is written then, so a person never gets two answers."""
+    async with pool.connection() as conn, conn.transaction():
+        cur = await conn.execute(
             "UPDATE runs SET state = %s, error = %s, usage = %s, finished_at = now(), "
             "locked_by = NULL, locked_until = NULL WHERE id = %s AND locked_by = %s",
             ("failed" if error else "done", error, Jsonb(dict(usage)), run_id, worker),
         )
+        if cur.rowcount != 1:
+            return False
+        if reply is not None:
+            await conn.execute(
+                "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, 'reply', %s)",
+                (run_id, Jsonb({"text": reply})),
+            )
+        return True
 
 
 async def suspend(pool: Pool, run_id: UUID, *, worker: str, on_agent: bool = False) -> None:
@@ -141,15 +155,14 @@ async def suspend(pool: Pool, run_id: UUID, *, worker: str, on_agent: bool = Fal
         )
 
 
-async def resume(pool: Pool, run_id: UUID) -> bool:
-    """Put a parked run back on the queue once its approval is decided."""
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "UPDATE runs SET state = 'queued', attempts = 0 "
-            "WHERE id = %s AND state = 'waiting_approval'",
-            (run_id,),
-        )
-        return cur.rowcount == 1
+async def resume(conn: AsyncConnection[DictRow], run_id: UUID) -> bool:
+    """Put a parked run back on the queue, in the transaction that records the decision."""
+    cur = await conn.execute(
+        "UPDATE runs SET state = 'queued', attempts = 0 "
+        "WHERE id = %s AND state = 'waiting_approval'",
+        (run_id,),
+    )
+    return cur.rowcount == 1
 
 
 async def save_steps(pool: Pool, run_id: UUID, messages: Sequence[Mapping[str, Any]]) -> None:

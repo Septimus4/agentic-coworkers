@@ -6,6 +6,7 @@ for a token per call; without one there is nothing to call with.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from coworkers.sts import Denied, Granted, NeedsApproval, TokenClient, args_hash
 from coworkers.telemetry import tracer
 
 MAX_RESULT_CHARS = 12_000
+log = logging.getLogger("coworkers.gateway")
 
 Caller = Callable[[str, str, str, Mapping[str, Any]], Awaitable[tuple[str, bool]]]
 """(url, token, tool, arguments) -> (text, is_error)"""
@@ -162,11 +164,17 @@ class ActionGateway:
             text, is_error = await self._call(
                 grant.url, grant.token, call.name.split(".", 1)[1], call.arguments
             )
-        except Exception as exc:  # noqa: BLE001 - any transport failure becomes a tool error
-            text, is_error = (
-                f"The {call.name.split('.')[0]} system could not be reached: {exc}",
-                True,
-            )
+        except Exception:  # noqa: BLE001 - any transport failure becomes a tool error
+            # The reason stays in our logs and trace: it can name internal hosts. For a write,
+            # the request may have landed before the connection failed.
+            log.exception("%s failed for run %s", call.name, run_id)
+            system = call.name.split(".")[0]
+            text, is_error = f"The {system} system could not be reached.", True
+            if not grant.read_only:
+                text += (
+                    " The change may or may not have been made. Do not repeat it; tell the "
+                    "user to check there first."
+                )
 
         restricted = is_restricted(text, is_error)
         result = {"text": text, "is_error": is_error, "restricted": restricted}

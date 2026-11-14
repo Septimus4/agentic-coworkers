@@ -168,6 +168,7 @@ services:
   # Scale with: --scale worker=N. Holds the model key and a service secret, nothing else.
   worker:
     <<: *platform
+    stop_grace_period: 30s  # on stop it finishes the runs in hand first
     command: ["python", "-m", "coworkers.worker"]
     env_file: [./deploy/.secrets/service.env]
     environment:

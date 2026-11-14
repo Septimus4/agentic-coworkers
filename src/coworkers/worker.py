@@ -11,8 +11,10 @@ import asyncio
 import contextlib
 import logging
 import os
+import signal
 import socket
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -121,6 +123,10 @@ async def handle(
         )
         row = await cur.fetchone()
     assert row is not None
+
+    async def save(history: Sequence[Message]) -> None:
+        await queue.save_steps(pool, run_id, [to_wire(m) for m in history])
+
     saved = await queue.load_steps(pool, run_id)
     messages = [from_wire(m) for m in saved] or first_messages(row["manifest"], run)
 
@@ -131,8 +137,9 @@ async def handle(
         messages,
         await tools_for(pool, run),
         max_steps=settings.run_max_steps,
+        checkpoint=save,
     )
-    await queue.save_steps(pool, run_id, [to_wire(m) for m in result.messages])
+    await save(result.messages)
     usage = {"input_tokens": result.usage.input_tokens, "output_tokens": result.usage.output_tokens}
 
     if result.status == "suspended":
@@ -147,8 +154,7 @@ async def handle(
         # Consulted by another agent: the answer goes to that run, not to chat.
         await mesh.complete(pool, run, answer, ok=True, usage=usage, worker=WORKER)
     else:
-        await _outbox(pool, run_id, "reply", answer)
-        await queue.finish(pool, run_id, worker=WORKER, usage=usage)
+        await queue.finish(pool, run_id, worker=WORKER, usage=usage, reply=answer)
     return result.status
 
 
@@ -171,14 +177,6 @@ async def _request_approval(pool: Pool, run_id: Any, pending: Pending) -> None:
         await conn.execute(
             "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, 'approval', %s)",
             (run_id, Jsonb(payload)),
-        )
-
-
-async def _outbox(pool: Pool, run_id: Any, kind: str, text: str) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, %s, %s)",
-            (run_id, kind, Jsonb({"text": text})),
         )
 
 
@@ -214,15 +212,23 @@ async def main() -> None:
         settings.model_default,
         settings.worker_concurrency,
     )
+    # On SIGTERM, stop taking runs and finish the ones in hand. A run cut short anyway is
+    # picked up by another worker when its lease runs out.
+    stop = asyncio.Event()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(signum, stop.set)
     # Runs spend their time waiting on the model and on source systems, so one process
     # works on several at once.
     await asyncio.gather(
-        *(_work(pool, settings, model, gateway) for _ in range(settings.worker_concurrency))
+        *(_work(pool, settings, model, gateway, stop) for _ in range(settings.worker_concurrency))
     )
+    await pool.close()
 
 
-async def _work(pool: Pool, settings: Settings, model: Model, gateway: ActionGateway) -> None:
-    while True:
+async def _work(
+    pool: Pool, settings: Settings, model: Model, gateway: ActionGateway, stop: asyncio.Event
+) -> None:
+    while not stop.is_set():
         run = await queue.claim(pool, worker=WORKER, lease_seconds=settings.run_lease_seconds)
         if run is None:
             await asyncio.sleep(0.5)
@@ -257,6 +263,8 @@ async def _traced(
         },
     ) as span:
         try:
+            if run["attempts"] > queue.MAX_ATTEMPTS:
+                raise RuntimeError("too many attempts")  # noqa: TRY301 - same ending as any failure
             outcome = await handle(pool, settings, model, gateway, run)
         except Exception as exc:
             log.exception("run %s failed", run["id"])
@@ -265,8 +273,9 @@ async def _traced(
             if run["venue"].get("parent_run"):
                 await mesh.complete(pool, run, FAILED, ok=False, usage={}, worker=WORKER)
             else:
-                await _outbox(pool, run["id"], "reply", FAILED)
-                await queue.finish(pool, run["id"], worker=WORKER, usage={}, error=repr(exc)[:500])
+                await queue.finish(
+                    pool, run["id"], worker=WORKER, usage={}, error=repr(exc)[:500], reply=FAILED
+                )
         span.set_attribute("coworkers.outcome", outcome)
     telemetry.runs.add(1, {"agent": agent, "outcome": outcome})
     telemetry.run_duration.record(time.monotonic() - started, {"agent": agent, "outcome": outcome})

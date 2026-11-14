@@ -14,7 +14,7 @@ from typing import Literal
 from uuid import UUID
 
 from coworkers import telemetry
-from coworkers.store import audit
+from coworkers.store import audit, queue
 from coworkers.store.db import Pool
 
 Choice = Literal["approve", "approve_30d", "decline"]
@@ -88,11 +88,7 @@ async def decide(pool: Pool, approval_id: UUID, choice: Choice, user: str) -> Ou
                 "standing_days": STANDING_DAYS if choice == "approve_30d" else None,
             },
         )
-        await conn.execute(
-            "UPDATE runs SET state = 'queued', attempts = 0 "
-            "WHERE id = %s AND state = 'waiting_approval'",
-            (approval["run_id"],),
-        )
+        await queue.resume(conn, approval["run_id"])
 
     # The wait for a human is visible in the trace as the gap before this span.
     with telemetry.tracer.start_as_current_span(

@@ -148,3 +148,57 @@ async def test_a_model_that_never_stops_is_cut_off(
         spin, gw, await start_run(pool), [Message("user", "x")], [], max_steps=3
     )
     assert result.status == "exhausted"
+
+
+async def test_a_provider_that_repeats_call_ids_does_not_get_an_earlier_result_back(
+    pool: Pool, gateway: tuple[ActionGateway, FakeSystem]
+) -> None:
+    gw, system = gateway
+    model = ScriptedModel(
+        [
+            Turn(tool_calls=(ToolCall("call_0", "tickets.search", {"query": "email"}),)),
+            Turn(tool_calls=(ToolCall("call_0", "tickets.search", {"query": "vpn"}),)),
+            Turn(text="Two searches."),
+        ]
+    )
+    result = await run_loop(model, gw, await start_run(pool), [Message("user", "x")], [])
+    assert result.status == "done"
+    assert system.calls == [("search", {"query": "email"}), ("search", {"query": "vpn"})]
+
+
+async def test_a_run_picked_up_after_a_crash_does_not_repeat_its_write(
+    pool: Pool, gateway: tuple[ActionGateway, FakeSystem]
+) -> None:
+    """With a standing approval nothing stops a second request, so the conversation is saved
+    before the action: the next worker finds the call already made, not a blank page."""
+    gw, system = gateway
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO grants (agent_id, source_id, action, requested_by, approved_by, "
+            "expires_at) VALUES ('eng-oncall', 'tickets', 'tickets.create', 'agent:eng-oncall', "
+            "'lee.kowalski', now() + interval '30 days')"
+        )
+    run_id, saved = await start_run(pool), []
+
+    async def checkpoint(messages: Any) -> None:
+        saved[:] = list(messages)
+
+    def dies_after_the_write(messages: Any, tools: Any) -> Turn:
+        if messages[-1].role == "tool":
+            raise RuntimeError("worker died")
+        return Turn(tool_calls=(CREATE,))
+
+    with pytest.raises(RuntimeError):
+        await run_loop(
+            ScriptedModel(dies_after_the_write),
+            gw,
+            run_id,
+            [Message("user", "file it")],
+            [],
+            checkpoint=checkpoint,
+        )
+    assert [tool for tool, _ in system.calls] == ["create"]
+
+    resumed = await run_loop(ScriptedModel([Turn(text="Filed.")]), gw, run_id, saved, [])
+    assert (resumed.status, resumed.answer) == ("done", "Filed.")
+    assert [tool for tool, _ in system.calls] == ["create"]

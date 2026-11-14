@@ -45,14 +45,18 @@ async def test_expired_lease_is_picked_up_by_another_worker(pool: Pool) -> None:
     assert await queue.heartbeat(pool, again["id"], worker="w2", lease_seconds=30)
 
 
-async def test_run_that_keeps_crashing_is_failed_not_retried_forever(pool: Pool) -> None:
-    await enqueue(pool, "post-1")
-    for _ in range(queue.MAX_ATTEMPTS):
-        assert await queue.claim(pool, worker="w", lease_seconds=0)
-    assert await queue.claim(pool, worker="w", lease_seconds=0) is None
+async def test_a_worker_that_lost_its_run_cannot_answer_for_it(pool: Pool) -> None:
+    """Its lease ran out and another worker took over: only one of them may reply."""
+    run_id = await enqueue(pool, "post-1")
+    assert run_id is not None
+    await queue.claim(pool, worker="slow", lease_seconds=0)
+    await queue.claim(pool, worker="next", lease_seconds=30)
+
+    assert not await queue.finish(pool, run_id, worker="slow", usage={}, reply="late answer")
+    assert await queue.finish(pool, run_id, worker="next", usage={}, reply="the answer")
     async with pool.connection() as conn:
-        row = await (await conn.execute("SELECT state, error FROM runs")).fetchone()
-    assert row is not None and (row["state"], row["error"]) == ("failed", "too many attempts")
+        rows = await (await conn.execute("SELECT payload->>'text' AS text FROM outbox")).fetchall()
+    assert rows == [{"text": "the answer"}]
 
 
 async def test_suspended_run_holds_no_worker_and_resumes_with_its_conversation(pool: Pool) -> None:
@@ -63,8 +67,9 @@ async def test_suspended_run_holds_no_worker_and_resumes_with_its_conversation(p
     await queue.suspend(pool, run_id, worker="w1")
 
     assert await queue.claim(pool, worker="w2", lease_seconds=30) is None
-    assert await queue.resume(pool, run_id)
-    assert not await queue.resume(pool, run_id)
+    async with pool.connection() as conn:
+        assert await queue.resume(conn, run_id)
+        assert not await queue.resume(conn, run_id)
 
     resumed = await queue.claim(pool, worker="w2", lease_seconds=30)
     assert resumed is not None and resumed["id"] == run_id

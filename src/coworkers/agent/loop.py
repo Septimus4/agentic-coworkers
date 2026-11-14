@@ -8,8 +8,8 @@ can be parked and resumed later on any worker.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import UUID
 
@@ -68,6 +68,19 @@ async def _chat(model: Model, history: Sequence[Message], tools: Sequence[ToolSp
     return turn
 
 
+def _unique_ids(turn: Turn, history: Sequence[Message]) -> Turn:
+    """Call ids key the record of what was already done, so they must be unique in a run.
+    Some providers repeat them from turn to turn (``call_0``); those get a suffix."""
+    seen = {call.id for message in history for call in message.tool_calls}
+    calls = []
+    for call in turn.tool_calls:
+        if call.id in seen:
+            call = replace(call, id=f"{call.id}-{len(seen)}")
+        seen.add(call.id)
+        calls.append(call)
+    return replace(turn, tool_calls=tuple(calls))
+
+
 async def run_loop(
     model: Model,
     gateway: ActionGateway,
@@ -76,19 +89,25 @@ async def run_loop(
     tools: Sequence[ToolSpec],
     *,
     max_steps: int = 12,
+    checkpoint: Callable[[Sequence[Message]], Awaitable[None]] | None = None,
 ) -> LoopResult:
+    """``checkpoint`` is called with the conversation before any action of a turn is taken,
+    so a run that is picked up again after a crash continues from there and does not ask the
+    model for the same change a second time."""
     history = list(messages)
     tokens_in = tokens_out = 0
     calls = outstanding_calls(history)
 
     for _ in range(max_steps):
         if not calls:
-            turn = await _chat(model, history, tools)
+            turn = _unique_ids(await _chat(model, history, tools), history)
             tokens_in += turn.usage.input_tokens
             tokens_out += turn.usage.output_tokens
             history.append(turn.as_message())
             if not turn.tool_calls:
                 return LoopResult("done", history, turn.text, usage=Usage(tokens_in, tokens_out))
+            if checkpoint:
+                await checkpoint(history)
             calls = list(turn.tool_calls)
 
         pending: list[Pending | Waiting] = []
