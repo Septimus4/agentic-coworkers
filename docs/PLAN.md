@@ -483,7 +483,7 @@ Run against the live stack. Scripts are throwaway; the facts are what matter.
 | Cedar | `cedarpy` 4.12 on Python 3.13; the two-question evaluation gives allow / ask / deny and the restricted floor wins | Policy design holds as written. |
 | Keycloak 26.8 | Realm import of 3,023 users and 305 groups with pre-hashed passwords: ready in 25 s, about 1.1 GB RAM. User login returns a groups claim; service client credentials work | Viable. Published on port 8180 (8080 and 8081 are taken on this machine). Total memory need rises to about 3.5 GB. |
 | MCP SDK | Version 2.3 (renamed APIs, pin it). Has built-in bearer verification and resource-server metadata. An ES256 token with subject, actor, audience and scope is accepted; wrong audience, expired or malformed → 401; wrong scope → tool error | Connectors need very little custom auth code. |
-| Model endpoint | **Not verified**: no API key in this environment | Needs `OPENAI_API_KEY` and base URL in `.env`. The scripted model covers everything else meanwhile. |
+| Model endpoint | OpenAI key works. Tool calling over chat completions works with `gpt-5.5`, `gpt-5.4*` and `o3`. The `gpt-6*` models refuse function tools on chat completions and require the newer Responses API, where a full tool round trip succeeded with `gpt-6.1-sol` | The chat-completions adapter stays the portable default (Anthropic, local servers, `gpt-5.5`). Using a `gpt-6*` model needs a second adapter for the Responses API behind the same interface. An alias gains an `api: chat \| responses` field. |
 
 ## References checked on 2026-11-13
 
