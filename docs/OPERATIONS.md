@@ -1,0 +1,163 @@
+# Operations
+
+How to run the platform: its processes, settings and secrets, how to scale it, what to watch,
+and what to do when something is wrong. This describes the Compose deployment in this
+repository, which is a development setup. What a production deployment needs on top is listed
+at the end and in [DESIGN.md](DESIGN.md#what-i-would-do-differently-in-production).
+
+## Processes
+
+One image, one process per service. `scripts/compose.sh` is `docker compose` with Foo's stack
+and the platform overlay (`deploy/compose.platform.yml`).
+
+| Service | What it does | Holds | Scale |
+|---|---|---|---|
+| `api` | Token service, button callback, console, integration API | Token signing key, button key, IdP client secret | Stateless; several behind a load balancer |
+| `worker` | Claims runs and runs the model | Model key, service secret | `--scale worker=N` |
+| `surface` | Listens in Mattermost, delivers answers | Bot tokens (encrypted at rest), button key | One per bot connection today |
+| `tickets`, `code`, `wiki-connector` | MCP servers in front of Redmine, Gitea, BookStack | That system's credential only | Stateless |
+| `provisioner` | Creates the Mattermost bot of each published agent | Mattermost admin credential | One |
+| `sync` | Loads `sources/` and `agents/` into the registry, then exits | Token signing key (read-only) | Runs once per start |
+| `platform-db` | Postgres: registry, queue, audit log | | One |
+| `keycloak` | Stand-in for Foo's identity provider | | |
+| `otel` | Traces and metrics with Grafana | | |
+
+Each service reads only its own file under `deploy/.secrets/`. The worker never gets the
+surface's, the button key or a connector's file.
+
+## Start, stop, update
+
+```sh
+docker compose -p takehome up -d --wait           # Foo's systems
+uv run python -m coworkers.bootstrap              # once per fresh stack
+scripts/compose.sh up -d keycloak otel
+scripts/compose.sh up -d --wait api tickets code wiki-connector provisioner surface worker
+```
+
+| To | Run |
+|---|---|
+| See what is running | `scripts/compose.sh ps` |
+| Follow a process | `scripts/compose.sh logs -f worker` |
+| Deploy a code change | `scripts/compose.sh build api` then `scripts/compose.sh up -d` |
+| Reload manifests in `sources/` and `agents/` | `scripts/compose.sh run --rm sync` |
+| Stop the platform, keep the data | `scripts/compose.sh stop` |
+| Check it end to end | `uv run python scripts/smoke.py` |
+
+The database schema is applied by each process when it starts. It only adds what is missing,
+under a lock, so several replicas can start together.
+
+`docker compose down -v` deletes every volume, including the audit log and Foo's seeded data.
+
+## Settings
+
+Set in `.env` (or the environment of a service). Defaults are in `src/coworkers/config.py`.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `OPENAI_BASE_URL`, `OPENAI_API_KEY` | Any endpoint that speaks the chat-completions format | none |
+| `MODEL_DEFAULT` | Model name. `scripted` runs a rule-based stand-in with no provider | `gpt-5.5` |
+| `WORKER_CONCURRENCY` | Runs one worker process handles at a time | `4` |
+| `RUN_MAX_STEPS` | Model turns one run may take | `12` |
+| `RUN_LEASE_SECONDS` | How long a worker may hold a run without renewing | `60` |
+| `SCRIPTED_DELAY_MS` | Latency the stand-in model simulates per call, for load tests | `0` |
+| `CONSOLE_URL` | The console's address as browsers see it | `http://localhost:8000` |
+| `OIDC_ISSUER` | The identity provider as browsers and tokens name it | `http://localhost:8180/realms/foo` |
+| `OIDC_INTERNAL_URL` | How the API reaches the identity provider, if different | unset |
+| `COOKIE_SECURE` | Set to `true` behind TLS | `false` |
+| `ADMIN_GROUP`, `AUDITOR_GROUPS` | IdP groups that make a platform admin or an auditor | see `config.py` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Where traces and metrics go. Unset: nothing is exported | set in the overlay |
+| `CONSOLE_PORT`, `KEYCLOAK_PORT`, `GRAFANA_PORT` | Host ports | `8000`, `8180`, `3001` |
+| `BUILD_NETWORK` | `host` if the image build cannot resolve names | unset |
+
+## Secrets
+
+`bootstrap` generates them under `deploy/.secrets/`, one file per process, and never
+overwrites an existing one. The directory and `.env` are git-ignored.
+
+| File | Contents | Read by |
+|---|---|---|
+| `service.env` | Secret that workers present to the token endpoint | `api`, `worker` |
+| `actions.env` | Key that signs chat buttons | `api`, `surface` |
+| `surface.env` | Key that encrypts bot tokens in the database | `surface`, `provisioner` |
+| `console.env` | IdP client secret, session signing secret | `api` |
+| `mattermost-admin.env` | Mattermost admin credential | `provisioner` |
+| `tickets.env`, `code.env`, `wiki.env` | One system's credential each | That connector |
+| `sts-key.json` | Private key that signs action tokens | `api` |
+
+**To rotate one**: delete the file, rerun `bootstrap`, and restart the services that read it.
+Rotating `sts-key.json` invalidates tokens in flight (they live two minutes). Rotating
+`surface.env` makes stored bot tokens unreadable: restart `provisioner` afterwards so it
+issues new ones. There is no overlap period for the old key; see the production list.
+
+## Scaling
+
+- **Workers** are the only thing that needs scaling for load. Capacity is
+  `workers × WORKER_CONCURRENCY` runs at a time; a run takes as long as its model calls.
+  [BENCHMARK.md](BENCHMARK.md) measured 0.32 runs per second per slot at 3 s of model time,
+  linear up to 16 slots, and about 59 runs per second on one Postgres with model time removed.
+
+  ```sh
+  scripts/compose.sh up -d --scale worker=4 worker
+  ```
+- A run that waits for a person or another agent holds no worker.
+- A worker that dies loses nothing: its runs become claimable when the lease runs out, and
+  writes are not repeated because each action is recorded before its result is used.
+
+## What to watch
+
+Grafana is at http://localhost:3001 (Explore → Tempo for traces, Prometheus for metrics).
+
+| Metric | Watch for |
+|---|---|
+| `coworkers.queue.wait` | Rising: add workers |
+| `coworkers.run.duration` | Rising with a flat queue: the model provider is slow |
+| `coworkers.runs` by `outcome` | A growing share of failures |
+| `coworkers.decisions` by `effect` | A jump in `deny`: a policy change, a missing grant, or an agent being steered |
+| `gen_ai.client.token.usage` | Cost |
+
+No dashboard or alert rules are shipped. Logs are plain text on standard output and are not
+linked to traces.
+
+## When something is wrong
+
+**Stop one agent now.** Console → the agent's page → **Suspend** (its team, or a platform
+admin). It stops listening within seconds, and a run in progress gets no further token.
+
+**Stop everything.** `scripts/compose.sh stop worker surface`. Nothing can act without the
+token service either: `scripts/compose.sh stop api`.
+
+**End an agent's access to one system.** Console → **Sources** → end the grant. It applies to
+the next action.
+
+| Symptom | Likely cause | Check |
+|---|---|---|
+| Bots do not answer | `surface` or `worker` down; agent suspended | `scripts/compose.sh ps`, the agent's page |
+| Runs fail at once | Model endpoint unreachable or key missing | `scripts/compose.sh logs worker` |
+| Worker logs connection errors to the model | Containers have no outbound route | `sysctl net.ipv4.ip_forward` must be `1` on the host |
+| Every action is refused | Token service cannot read its records, or a connector's grant ended | The run page lists the policy that refused |
+| A new agent has no bot | `provisioner` down, or the name belongs to a person | The agent's page shows the error |
+| Console sign-in loops or fails | Keycloak still starting, or realm not imported | `scripts/compose.sh logs keycloak` |
+| Redmine unhealthy on first start | It restarts once during the seed restore | Run the `up` command again |
+| Audit **Verify chain** reports a break | A row was changed outside the platform | Treat as an incident: the page names the first altered event |
+
+## Data
+
+Everything is in the `platform-db` Postgres.
+
+| Table | Holds | Sensitive |
+|---|---|---|
+| `agents`, `agent_versions`, `sources`, `grants` | The registry | No |
+| `runs`, `run_steps`, `actions`, `outbox` | Work in progress and history, **including what people asked and what agents read** | Yes |
+| `approvals` | Requests to people, with the exact payload | Yes |
+| `audit_events` | The record: ids, decisions and hashes, no content | Integrity matters |
+| `bot_credentials` | Bot tokens, encrypted | Yes |
+| `console_sessions` | Signed-in console sessions | Yes |
+
+Back up with `pg_dump`. Nothing deletes old runs yet: there is no retention job.
+
+## Not suitable for production as it is
+
+Keycloak runs in development mode with a known admin password; people in the seed share one
+password; there is no TLS; secrets are files on disk; all processes use one database role;
+images are not scanned or signed. The full list, with the remedies, is in
+[THREAT_MODEL.md](THREAT_MODEL.md#residual-risks).

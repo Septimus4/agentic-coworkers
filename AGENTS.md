@@ -52,7 +52,8 @@ src/coworkers/
   agent/         loop, action gateway, system prompt
   connectors/    MCP servers: tickets (Redmine), code (Gitea), wiki (BookStack)
   surface/       Mattermost surface: intake, venue floor, outbox delivery
-  api/           control plane API: token endpoint, approval callback, and it serves the console
+  api/           control plane: token endpoint, button callback, serves the console (app.py);
+                 integration API for other programs, with its OpenAPI description (v1.py)
   console/       web console: sign-in (auth.py), rules (access.py), pages (views.py),
                  changes (actions.py), Jinja templates, static files, agent templates
   provision.py   gives each published agent its Mattermost bot; only holder of the admin token
@@ -132,7 +133,7 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   token service, connectors, provisioner or console sign-in.
 - A test that proves a security property carries `@pytest.mark.safety(id, threat, control)`.
   After adding or changing one, regenerate the report:
-  `uv run pytest -q -m safety --safety-report docs/SAFETY.md`. CI fails if it is out of date.
+  `uv run pytest -q -m safety --safety-report=docs/SAFETY.md`. CI fails if it is out of date.
 - `evals/quality.py` asks the real model 16 questions through Mattermost (about 60 model
   calls). Ask the user before running it; it is not part of CI.
 - Model tests never call a provider. Use `ScriptedModel`; do not add tests that need an API key.
@@ -167,6 +168,12 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   (`localhost:8180`); the API fetches keys and exchanges codes over `OIDC_INTERNAL_URL`.
   Keycloak imports the realm only when its container is created: after changing the realm in
   `bootstrap.py`, rerun bootstrap and recreate the `keycloak` container.
+- **The integration API** (`api/v1.py`) is a mounted FastAPI app with its own state: the
+  parent's lifespan sets `v1.app.state`. After changing a route or a model, regenerate
+  `docs/openapi.json` (`uv run python -m coworkers.api.v1 > docs/openapi.json`); a test fails
+  if it is out of date. It must never gain an operation that decides an approval.
+- **Do not name a script like a standard module.** `scripts/` is first on `sys.path` when a
+  script runs; a `scripts/token.py` broke every other script.
 - **Console handlers** take `user: Viewer` to read and `user: Actor` to change something
   (`Actor` also checks the CSRF token). Pages are served with a Content-Security-Policy that
   forbids inline scripts: put JavaScript in `console/static/`. Templates import their macros

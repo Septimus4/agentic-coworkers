@@ -32,10 +32,14 @@ Enforced by one mechanism: **no decision, no token; no token, no action.**
 | | |
 |---|---|
 | [docs/DESIGN.md](docs/DESIGN.md) | The write-up: decisions, trade-offs, production changes, what is not built, time spent |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | For people who use an agent, run one for their team, own a source, or audit |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | For developers: set up, find your way, add a source, a policy, a model, a page |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md) | For operators: processes, settings, secrets, scaling, what to watch, what to do when it breaks |
+| [docs/API.md](docs/API.md) | For integrators: ask an agent from another program, with an [OpenAPI description](docs/openapi.json) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | What is built, with diagrams |
 | [docs/DEMO.md](docs/DEMO.md) | Ten minutes through the running system |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | What could go wrong, which control answers it, and the risks that remain |
-| [docs/SAFETY.md](docs/SAFETY.md) | 50 tested controls, generated from the test suite |
+| [docs/SAFETY.md](docs/SAFETY.md) | 54 tested controls, generated from the test suite |
 | [evals/](evals/README.md) | Quality suite against the real model, with results for two models |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Load benchmark of the run pipeline |
 | [docs/decisions/](docs/decisions/) | One short record per design decision, with the alternatives |
