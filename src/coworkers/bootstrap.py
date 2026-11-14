@@ -5,7 +5,8 @@ Idempotent. It changes nothing in Foo's files; it uses the admin APIs to
 1. switch on the Mattermost settings bots and button callbacks need,
 2. obtain the credentials each connector holds (written to ``deploy/.secrets``),
 3. create a read-only wiki service account,
-4. generate the Keycloak realm from Foo's own directory (people, teams, team leads).
+4. generate the Keycloak realm from Foo's own directory (people and teams), with one client
+   for the console and one for the workers.
 
 Shortcut, stated: BookStack has no API to create API tokens, so the two wiki tokens are
 inserted into its database. In production an admin issues the token in the UI.
@@ -60,8 +61,13 @@ def main() -> None:
     _write_once("service", SERVICE_SECRET=secrets.token_urlsafe(32))
     _write_once("surface", SECRET_KEY=Fernet.generate_key().decode())
     _write_once("actions", ACTION_SECRET=secrets.token_urlsafe(32))
-
-    write_realm(mm)
+    # Client secrets are baked into the realm file, so they are kept too.
+    console = _write_once(
+        "console",
+        OIDC_CLIENT_SECRET=secrets.token_urlsafe(32),
+        SESSION_SECRET=secrets.token_urlsafe(32),
+    )
+    write_realm(mm, settings.console_url, console["OIDC_CLIENT_SECRET"])
 
 
 def _write(name: str, **values: str) -> None:
@@ -71,9 +77,12 @@ def _write(name: str, **values: str) -> None:
     print(f"wrote {path}")
 
 
-def _write_once(name: str, **values: str) -> None:
-    if not (SECRETS / f"{name}.env").exists():
+def _write_once(name: str, **values: str) -> dict[str, str]:
+    """Write the file if it is missing; return what it holds."""
+    path = SECRETS / f"{name}.env"
+    if not path.exists():
         _write(name, **values)
+    return dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
 
 
 # --- Mattermost -----------------------------------------------------------------------------
@@ -205,7 +214,7 @@ def _wiki_sql(sql: str) -> None:
 # --- Keycloak realm from Foo's directory ----------------------------------------------------
 
 
-def write_realm(mm: httpx.Client) -> None:
+def write_realm(mm: httpx.Client, console_url: str, console_secret: str) -> None:
     """People from Mattermost; one group per team channel; channel admins become leads.
 
     The seed has no real channel admins (only the system admin, who created the channels),
@@ -259,7 +268,6 @@ def write_realm(mm: httpx.Client) -> None:
             "userinfo.token.claim": "true",
         },
     }
-    service_secret = secrets.token_urlsafe(32)
     realm = {
         "realm": "foo",
         "enabled": True,
@@ -276,27 +284,23 @@ def write_realm(mm: httpx.Client) -> None:
         "users": [person(u) for u in people.values()],
         "clients": [
             {
+                # The console is a server-side app: a confidential client, code flow with PKCE.
                 "clientId": "coworkers-console",
-                "publicClient": True,
-                "standardFlowEnabled": True,
-                "redirectUris": ["http://localhost:8000/*"],
-                "webOrigins": ["http://localhost:8000"],
-                "attributes": {"pkce.code.challenge.method": "S256"},
-                "protocolMappers": [group_mapper],
-            },
-            {
-                "clientId": "coworkers-services",
                 "publicClient": False,
-                "secret": service_secret,
-                "serviceAccountsEnabled": True,
-                "standardFlowEnabled": False,
+                "secret": console_secret,
+                "standardFlowEnabled": True,
+                "directAccessGrantsEnabled": False,
+                "redirectUris": [f"{console_url}/auth/callback"],
+                "attributes": {
+                    "pkce.code.challenge.method": "S256",
+                    "post.logout.redirect.uris": f"{console_url}/*",
+                },
+                "protocolMappers": [group_mapper],
             },
         ],
     }
     REALM_FILE.parent.mkdir(parents=True, exist_ok=True)
     REALM_FILE.write_text(json.dumps(realm))
-    (SECRETS / "keycloak.env").write_text(f"KEYCLOAK_SERVICE_SECRET={service_secret}\n")
-    (SECRETS / "keycloak.env").chmod(0o600)
     leads = sum(1 for g in groups.values() for x in g if x.endswith("/leads"))
     print(
         f"keycloak: {len(people)} people, {len(set(team_names))} teams, {leads} lead roles "

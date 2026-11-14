@@ -19,6 +19,8 @@ dependencies = [
     "openai>=3,<4",
     "opentelemetry-sdk>=1.27",
     "opentelemetry-exporter-otlp>=1.27",
+    "itsdangerous>=2.2.0",
+    "python-multipart>=0.0.33",
 ]
 
 [dependency-groups]

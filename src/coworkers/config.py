@@ -7,7 +7,16 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_SECRET_FILES = ("service", "surface", "actions", "mattermost-admin", "tickets", "code", "wiki")
+_SECRET_FILES = (
+    "service",
+    "surface",
+    "actions",
+    "console",
+    "mattermost-admin",
+    "tickets",
+    "code",
+    "wiki",
+)
 
 
 class Settings(BaseSettings):
@@ -44,6 +53,20 @@ class Settings(BaseSettings):
     redmine_url: str = "http://localhost:3080"
     bookstack_url: str = "http://localhost:6875"
     mattermost_admin_token: str = ""
+
+    # Console sign-in through the corporate IdP (Keycloak stands in for it here)
+    console_url: str = "http://localhost:8000"  # as the browser sees the console
+    oidc_issuer: str = "http://localhost:8180/realms/foo"  # as the browser sees the IdP
+    oidc_internal_url: str | None = None  # how the API reaches the IdP, if different
+    oidc_client_id: str = "coworkers-console"
+    oidc_client_secret: str = ""
+    session_secret: str = ""  # signs the console's session cookie; API only
+    cookie_secure: bool = False  # true behind TLS; plain HTTP on localhost here
+    grafana_url: str = "http://localhost:3001"
+    mattermost_public_url: str = "http://localhost:8065"  # for links a browser follows
+    admin_group: str = "/platform-admins"
+    # No audit group exists in Foo's directory; these teams stand in for one.
+    auditor_groups: tuple[str, ...] = ("/teams/team-legal-compliance", "/teams/team-eng-audit-log")
 
     policy_dir: Path = Path("policies")
 

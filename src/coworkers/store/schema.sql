@@ -134,3 +134,29 @@ CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (id) WHERE delivered_at IS N
 
 -- Set when the approval card has been posted, so a resumed run does not post it twice.
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS posted_at timestamptz;
+
+-- Console sessions live on the server; the cookie holds only a random id (stored hashed).
+-- Roles are the IdP groups read at sign-in, so the session lifetime bounds how stale they get.
+CREATE TABLE IF NOT EXISTS console_sessions (
+    id_hash    text PRIMARY KEY,
+    username   text NOT NULL,
+    name       text NOT NULL,
+    groups     jsonb NOT NULL,
+    id_token   text NOT NULL,                     -- only to sign out at the IdP
+    csrf       text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL
+);
+
+-- An agent version is published only after a second team member approves it.
+ALTER TABLE agent_versions ADD COLUMN IF NOT EXISTS approved_by text
+    CHECK (approved_by IS NULL OR approved_by <> created_by);
+ALTER TABLE agent_versions ADD COLUMN IF NOT EXISTS approved_at timestamptz;
+
+-- Why access was asked for, shown to the source owner who decides.
+ALTER TABLE grants ADD COLUMN IF NOT EXISTS note text;
+ALTER TABLE grants ADD COLUMN IF NOT EXISTS decided_at timestamptz;
+
+-- Which version's chat identity and channels are in place, and why not if they are not.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS provisioned_version int;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS provision_error text;
