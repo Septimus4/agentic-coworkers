@@ -9,7 +9,6 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -26,14 +25,19 @@ from coworkers.connectors.base import Connector
 from coworkers.sts import TokenIssuer, TokenVerifier
 
 ISSUER = "http://sts.test"
-SECRETS = Path("deploy/.secrets/connectors.env")
 ENGINEER = "lee.kowalski"  # member of Engineering only
 
 
 def _secrets() -> dict[str, str]:
-    if not SECRETS.exists():
+    settings = get_settings()
+    env = {
+        "REDMINE_API_KEY": settings.redmine_api_key,
+        "GITEA_TOKEN": settings.gitea_token,
+        "BOOKSTACK_TOKEN": settings.bookstack_token,
+    }
+    if not all(env.values()):
         pytest.skip("run `python -m coworkers.bootstrap` first")
-    return dict(line.split("=", 1) for line in SECRETS.read_text().splitlines() if line)
+    return env
 
 
 @pytest.fixture(scope="module")

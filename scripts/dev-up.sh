@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .run
-set -a; . deploy/.secrets/connectors.env; set +a
+set -a; for f in deploy/.secrets/*.env; do . "$f"; done; set +a
 export STS_ISSUER=http://localhost:8000/sts STS_JWKS_URL=http://localhost:8000/sts/jwks.json
 
 start() { # name, command...

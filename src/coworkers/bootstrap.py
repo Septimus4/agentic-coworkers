@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from cryptography.fernet import Fernet
 
 from coworkers.config import get_settings
 
@@ -50,28 +51,29 @@ def main() -> None:
 
     mm = mattermost_admin(settings.mattermost_url)
     configure_mattermost(mm)
-    env = {
-        "MATTERMOST_ADMIN_TOKEN": mm.headers["Authorization"].removeprefix("Bearer "),
-        "REDMINE_API_KEY": redmine_key(settings.redmine_url),
-        "GITEA_TOKEN": gitea_token(settings.gitea_url),
-        "BOOKSTACK_TOKEN": wiki_service_token(settings.bookstack_url),
-    }
-    path = SECRETS / "connectors.env"
-    path.write_text("".join(f"{k}={v}\n" for k, v in env.items()))
-    path.chmod(0o600)
-    print(f"wrote {path} ({', '.join(env)})")
-
-    platform = SECRETS / "platform.env"
-    if not platform.exists():
-        from cryptography.fernet import Fernet
-
-        platform.write_text(
-            f"SERVICE_SECRET={secrets.token_urlsafe(32)}\nSECRET_KEY={Fernet.generate_key().decode()}\n"
-        )
-        platform.chmod(0o600)
-        print(f"wrote {platform}")
+    # One file per process, so each container is given only what it needs.
+    _write("mattermost-admin", MATTERMOST_ADMIN_TOKEN=mm.headers["Authorization"][7:])
+    _write("tickets", REDMINE_API_KEY=redmine_key(settings.redmine_url))
+    _write("code", GITEA_TOKEN=gitea_token(settings.gitea_url))
+    _write("wiki", BOOKSTACK_TOKEN=wiki_service_token(settings.bookstack_url))
+    # Generated once and kept: rotating these would orphan stored bot tokens and open cards.
+    _write_once("service", SERVICE_SECRET=secrets.token_urlsafe(32))
+    _write_once("surface", SECRET_KEY=Fernet.generate_key().decode())
+    _write_once("actions", ACTION_SECRET=secrets.token_urlsafe(32))
 
     write_realm(mm)
+
+
+def _write(name: str, **values: str) -> None:
+    path = SECRETS / f"{name}.env"
+    path.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    path.chmod(0o600)
+    print(f"wrote {path}")
+
+
+def _write_once(name: str, **values: str) -> None:
+    if not (SECRETS / f"{name}.env").exists():
+        _write(name, **values)
 
 
 # --- Mattermost -----------------------------------------------------------------------------
