@@ -54,9 +54,12 @@ task, and the write-up should say so.
 | Area | Feature |
 |---|---|
 | Use without prompting | React to any message with an emoji to run a skill on it (🎫 file a ticket, 🔎 find the owner and runbook, 📝 summarise the thread). Skill buttons and short forms. Follow-up buttons under every answer. `/agents` lists who can help. |
+| Use without prompting | Opt-in suggestions in `ask-*` channels when the agent has a source-backed answer. |
+| Use without prompting | Event trigger from Gitea: a pull request waiting on review nudges the owning team. |
 | Use with text | @mention or DM; replies in thread; a status line while it works; context taken from the thread, the channel and the asker, so short questions work. |
 | Answers | Sources with dates, staleness and conflict warnings, plain refusals that say why and what to do instead, 👍/👎 feedback. |
 | Set up | Web console: single sign-on, pick a template, adjust, try it in a sandbox, publish. Bot account provisioned automatically. Under 2 minutes, no prompt writing required. |
+| Set up | Draft an agent from a one-sentence description, for the owner to review. |
 | Agents as artifacts | YAML manifest, immutable versions, rollback. Publishing runs admission checks and the safety evals. |
 | Sources | A catalog of connected systems. Each source has an owner, an identity mode, a data class and a list of actions. Start with wiki, tickets, code. A new source is a manifest plus an MCP endpoint, added from the console. |
 | Access to sources | Grants: which agent may use which source, in which scope, with which actions. Requested by the agent owner, approved by the source owner, time-bound, revocable, reviewed, audited. |
@@ -68,19 +71,21 @@ task, and the write-up should say so.
 | Observability | OpenTelemetry traces across surface → run → model calls → actions → other agents; Prometheus metrics; one Grafana dashboard; every reply links to its run. |
 | Cost and control | Per-run step/token/time budgets, per-agent daily budget, per-user rate limit, kill switch per agent and global. |
 | Model agnostic | Agents name a model alias, not a model. One small interface, an OpenAI-compatible adapter (any provider or local server) and a scripted adapter. |
+| Model agnostic | Second model adapter for the Responses API (so `gpt-6*` models work), selected per alias. |
 | Mesh | Directory of agents with owner, skills and scope. `ask_agent` lets one agent consult another, with identity, budget and trace carried along. |
+| Mesh | `@foo` front door that routes a question to the right agent. |
 | Scaling | Stateless processes, Postgres queue, `--scale worker=N`, measured throughput curve. |
 | Evals and benchmarks | Safety suite (must be 100%), quality suite built from the seed data, comparison across Claude tiers, load benchmark. |
 | CI/CD | Lint, types, unit and property tests, policy validation, integration tests against the seeded stack, eval gates, image build with scan. |
 | Docs | README (3 commands to run), DESIGN.md (decisions, trade-offs, what changes in production), short ADRs. |
+| Security depth | A written threat model: assets, trust boundaries, attacker goals, and which control answers each. |
+| Security depth | Prompt-injection red-team suite, plus a live demo: a poisoned ticket tells the agent to act, and the attempt dies at the token path. |
+| Security depth | Policy replay: run a proposed policy change against past recorded decisions and show what would have changed, before publishing it. |
+| Open mesh | The platform as an MCP server with IdP sign-in, so IDE assistants and other agent runtimes can call Foo's agents as the signed-in user. |
+| Open mesh | Scheduled routines, such as a weekly stale-runbook report to the owning team's channel. |
 
-### Stretch (only if time allows, in this order)
-
-1. A second alias pointed at a local model, to show the same agent on another provider.
-2. `@foo` front door that routes to the right agent.
-3. Draft an agent from a one-sentence description.
-4. Opt-in suggestions in `ask-*` channels.
-5. Event trigger from Gitea ("PR waiting four days").
+Considered and left out: Kubernetes with KEDA autoscaling. Scaling stays demonstrated with
+`--scale worker=N` and a measured curve; the autoscaler is described in the write-up.
 
 ### Out (named in the write-up, with the production answer)
 
