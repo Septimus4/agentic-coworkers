@@ -12,7 +12,7 @@ person's approval.
 | You want to | Read |
 |---|---|
 | Ask an agent, run one for your team, own a source, or audit | [User guide](USER_GUIDE.md) |
-| See it working in ten minutes | [Demo](DEMO.md) |
+| See it working in fifteen minutes | [Demo](DEMO.md) |
 | Call an agent from a script, a CLI or an IDE | [Integration API](API.md) |
 | Change the platform: add a source, a policy, a model | [Developer guide](DEVELOPMENT.md) |
 | Understand how it is built | [Architecture](ARCHITECTURE.md), [decisions](decisions/README.md) |

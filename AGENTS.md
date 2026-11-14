@@ -45,7 +45,7 @@ If a task seems to require breaking one of these, stop and say so instead of wor
 
 ```
 src/coworkers/
-  policy/        Cedar decision engine (allow / ask / deny)
+  policy/        Cedar decision engine (allow / ask / deny); a team's choices as policies
   sts/           delegation tokens, token service, HTTP client for workers
   store/         schema.sql, run queue, audit log
   model/         Model interface, chat-completions adapter, scripted model
@@ -177,6 +177,11 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   if it is out of date. It must never gain an operation that decides an approval.
 - **Do not name a script like a standard module.** `scripts/` is first on `sys.path` when a
   script runs; a `scripts/token.py` broke every other script.
+- **Read a secret with `settings.secret("name")`**, never the field. It fails at start when
+  the secret is missing; do not add a fallback value. New secrets are `SecretStr`.
+- **Team choices are policies.** A team's per-action settings reach the engine as Cedar text
+  from `policy/team.py` (`decide(..., team=...)`). Do not read `manifest["permissions"]`
+  anywhere else to decide what is allowed.
 - **Console handlers** take `user: Viewer` to read and `user: Actor` to change something
   (`Actor` also checks the CSRF token). Pages are served with a Content-Security-Policy that
   forbids inline scripts: put JavaScript in `console/static/`. Templates import their macros

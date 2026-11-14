@@ -9,6 +9,10 @@ The stand-in model replaces the provider, so the numbers are about the platform.
 workload realistic it simulates 1.5 s per model call (3 s per run), which is close to what
 `gpt-5.5` took in the live traces.
 
+The platform now caps one agent at `AGENT_MAX_RUNNING` runs in progress (default 8), so that
+teams share the workers. The benchmark uses a single agent: set `AGENT_MAX_RUNNING` above the
+number of worker slots to reproduce these figures, which were measured before the cap existed.
+
 Everything ran on one machine (Intel(R) Core(TM) i9-14900K, 32 threads), with single instances of Postgres, the
 API and token service, the code connector and Gitea. Only workers were scaled.
 

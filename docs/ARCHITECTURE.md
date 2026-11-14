@@ -202,7 +202,7 @@ sequenceDiagram
   F->>STS: agents.ask(deal-desk, question)
   STS->>STS: policy: depth, no loop, budget, deal-desk is live
   STS->>PG: new run for deal-desk · subject lee · chain [foo] · audit
-  STS-->>F: asked; the answer will arrive
+  STS-->>F: asked, the answer will arrive
   Note over F: foo's run is parked (waiting_agent), no worker held
   D->>STS: wiki.search, wiki.read
   STS-->>D: tokens: sub = lee, act = deal-desk ← foo
@@ -493,6 +493,69 @@ gives ceilings for free:
 The engine asks twice, once without and once with approval, and so sorts every action into
 allow, ask or deny. Missing context defaults to the safe value.
 
+### What a team sets for its own agent
+
+Each team shapes its agent in the console, and every setting is part of the agent version
+(versioned, audited, live only after a second team member approves):
+
+| Setting | Within |
+|---|---|
+| Instructions, skills, channels | Platform rules on sources, citations and approvals are always added |
+| Sources | What each source's owners grant |
+| Model | The names the platform offers (`MODEL_ALIASES`) |
+| Steps per question | At most the platform's limit |
+| Per action: off, or without asking each time | The platform's ceilings |
+
+The per-action choices become Cedar policies about that one agent
+([`policy/team.py`](../src/coworkers/policy/team.py)) and are evaluated with the platform's:
+
+```mermaid
+flowchart LR
+  M["Agent version<br/>permissions: tickets.comment = allow<br/>wiki.search = off"] --> T["team.allow.tickets.comment (permit)<br/>team.off.wiki.search (forbid)"]
+  T --> E{Cedar}
+  P["platform.cedar<br/>floors and ceilings (forbid)"] --> E
+  E --> D[allow · ask · deny]
+```
+
+| Action | Platform says | A team can |
+|---|---|---|
+| Reads | Allowed | Turn off |
+| `tickets.comment` | Needs the person's approval | Waive the asking, or turn off |
+| `tickets.create` | Ceiling: the person's own approval (each time, or their 30-day one) | Turn off |
+| `tickets.close` | Ceiling: a fresh approval every time | Turn off |
+| Deleting | Ceiling: never | Nothing |
+
+See [decision 0014](decisions/0014-team-choices-as-policies-under-platform-ceilings.md).
+
+## Scaling, and sharing capacity between teams
+
+| Part | How it scales | Limit today |
+|---|---|---|
+| Workers | Stateless; add replicas. Capacity is replicas × `WORKER_CONCURRENCY` | Measured linear to 16 slots |
+| API, connectors | Stateless; add replicas behind a load balancer | |
+| Surface | Replicas share the bots: one listener per bot, held by a Postgres session lock and taken over within seconds if its replica dies. Every replica delivers from the outbox | Bots are not rebalanced between replicas |
+| Postgres | One instance: queue, registry, audit | About 59 runs per second measured; the audit chain serialises decisions |
+
+Hundreds of teams share the workers, so capacity is rationed at two points:
+
+- **Per agent:** at most `AGENT_MAX_RUNNING` runs in progress. A team with a long backlog gets
+  its share of workers and the others keep being served.
+- **Per person:** at most `RUNS_PER_PERSON_PER_MINUTE` runs started, in chat and through the
+  API. A flood is turned away at the door, before anything is queued.
+
+A run that waits for a person or another agent holds no worker. The conversation is saved
+after each turn (only the new messages), so any worker can continue any run.
+
+## Configuration and secrets
+
+Settings come from the environment, from one file per secret under `SECRETS_DIR` (how Docker
+and Kubernetes mount secrets), or, on a development machine, from `.env` and the files
+bootstrap writes. Secrets are masked wherever settings are printed, and a process that lacks
+one it needs fails at start with its name; nothing falls back to a default. With
+`ENVIRONMENT=production` the platform refuses to start on plain HTTP, the default database
+password or the stand-in model. Containers run as an unprivileged user on a read-only file
+system with no capabilities. Details in [OPERATIONS.md](OPERATIONS.md#settings).
+
 ## Sources
 
 Access is a grant: asked for by the agent's team, decided by the team that owns the source,
@@ -535,7 +598,10 @@ the tools of sources they hold a live grant for.
 | Mesh: `agents.ask`, front door `@foo`, four seeded agents | Built, tested; verified live with the real model. No directory search beyond 25 agents; token budget per chain not built |
 | Workers handle several runs at once (`WORKER_CONCURRENCY`, default 4) | Built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |
-| Safety suite: 54 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
+| Team settings per agent: model, step limit, per-action choices as Cedar policies | Built, tested (policy, token service, console, worker) |
+| Sharing capacity: per-agent cap, per-person rate limit; surface replicas with failover | Built, tested; failover and two replicas verified live |
+| Configuration: masked secrets with no defaults, `SECRETS_DIR`, production checks, hardened containers | Built, tested; containers verified live |
+| Safety suite: 59 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
 | Quality suite against the real model, baseline, two-model comparison | Built; run on demand; results in [evals/](../evals/README.md) |
 | Load benchmark | Built; results in [BENCHMARK.md](BENCHMARK.md) |
 | Threat model, design write-up, demo script | Written: [THREAT_MODEL.md](THREAT_MODEL.md), [DESIGN.md](DESIGN.md), [DEMO.md](DEMO.md). The residual risks in the threat model are not mitigated |

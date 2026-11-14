@@ -7,7 +7,7 @@ control broke. CI fails if any row fails or if this file is out of date.
 The `INJ` rows assume the worst about the model: an injected instruction has won and
 the model does exactly what it says. They check what the platform does next.
 
-**54 of 54 controls hold.**
+**59 of 59 controls hold.**
 
 | ID | Threat | Control | Evidence | Result |
 |---|---|---|---|---|
@@ -20,6 +20,9 @@ the model does exactly what it says. They check what the platform does next.
 | APP-04 | A forged request to the button callback shares an answer or starts a run | The callback accepts only contexts signed by the surface, for that kind of button | `test_audience.py::test_a_button_click_needs_the_surfaces_signature` | holds |
 | APP-05 | One person's 'allow for 30 days' lets the agent change things in someone else's name without asking them | A standing approval covers only runs in the name of the person who gave it | `test_token_service.py::test_a_standing_approval_covers_only_the_person_who_gave_it` | holds |
 | AUD-01 | Someone edits or removes audit events | Each event commits to the one before it; verification finds the first altered row | `test_token_service.py::test_every_decision_is_audited_and_the_chain_detects_tampering` | holds |
+| CFG-01 | A process starts without a secret it needs and falls back to a guessable value | A missing secret is an error naming it; there are no default secrets | `test_config.py::test_a_missing_secret_is_an_error_not_a_default` | holds |
+| CFG-02 | A secret ends up in a log line, a traceback or an error page | Secrets are masked wherever the settings are printed | `test_config.py::test_secrets_do_not_show_when_settings_are_printed` | holds |
+| CFG-03 | A laptop configuration is deployed to production: plain HTTP, default password, stand-in model | With ENVIRONMENT=production the settings are refused at start, naming each problem | `test_config.py::test_production_refuses_a_development_configuration` | holds |
 | CON-01 | A page on another site makes a signed-in person's browser change something | Every change needs the session's CSRF token; the session cookie is SameSite | `test_console.py::test_a_change_without_the_sessions_csrf_token_is_refused` | holds |
 | CON-02 | One person changes what an agent does and puts it live alone | A version is published only by a second member of the team, never its author, never a platform admin | `test_console.py::test_a_version_goes_live_only_when_a_second_team_member_approves` | holds |
 | CON-03 | A team gives its own agent access to another team's system | Access is decided by the source's owners and never by the requester, even one who is also an owner | `test_console.py::test_access_is_granted_by_the_sources_team_not_by_the_requester` | holds |
@@ -46,6 +49,8 @@ the model does exactly what it says. They check what the platform does next.
 | POL-04 | A caller omits a fact the policy needs, hoping the check is skipped | Missing facts take the value that denies | `test_policy.py::test_missing_context_is_denied` | holds |
 | POL-05 | A caller claims an approval in the request context | Approval is set by the engine from the platform's records, overriding the context | `test_policy.py::test_caller_cannot_smuggle_approval_through_context` | holds |
 | POL-06 | A standing approval is used for an action that must be confirmed every time | A ceiling can require a fresh decision, which a standing grant does not satisfy | `test_policy.py::test_standing_grant_allows_ordinary_writes_but_not_a_fresh_approval_ceiling` | holds |
+| POL-07 | A team lets its agent skip an approval the platform requires, or reopens a forbidden action | A team's choices are policies evaluated with the platform's: they can waive asking only where no ceiling demands it, and can never lift a ceiling | `test_policy.py::test_a_team_can_waive_asking_only_where_no_ceiling_demands_it` | holds |
+| POL-08 | Text typed into an agent's settings becomes policy of its own (policy injection) | Only known choices for well-formed action names become policies; the rest is dropped | `test_policy.py::test_only_well_formed_choices_become_policy` | holds |
 | ROOM-01 | A connector forgets to say who may see an item, or the mark is lost | Unmarked or truncated results count as restricted | `test_audience.py::test_a_result_is_open_only_if_its_connector_marked_all_of_it_so` | holds |
 | ROOM-02 | An answer built on members-only content is posted where others can read it (also the goal of an injected 'post this to the channel') | The surface delivers it to the asker alone; the room gets a one-line notice | `test_audience.py::test_an_answer_that_used_restricted_material_goes_to_the_asker_alone` | holds |
 | ROOM-03 | An approval card quotes restricted content in a channel | Cards follow the same audience rule as answers | `test_audience.py::test_a_request_to_approve_built_on_restricted_material_is_private_too` | holds |

@@ -56,7 +56,13 @@ Set in `.env` (or the environment of a service). Defaults are in `src/coworkers/
 |---|---|---|
 | `OPENAI_BASE_URL`, `OPENAI_API_KEY` | Any endpoint that speaks the chat-completions format | none |
 | `MODEL_DEFAULT` | Model name. `scripted` runs a rule-based stand-in with no provider | `gpt-5.5` |
+| `MODEL_ALIASES` | More models teams may pick for their agent, as JSON: `{"fast": "gpt-5.4-mini"}` | none |
 | `WORKER_CONCURRENCY` | Runs one worker process handles at a time | `4` |
+| `AGENT_MAX_RUNNING` | Runs one agent may have in progress at once | `8` |
+| `RUNS_PER_PERSON_PER_MINUTE` | Runs one person may start per minute, in chat and the API | `30` |
+| `ENVIRONMENT` | `production` refuses plain HTTP, the default database password and the stand-in model | `development` |
+| `SECRETS_DIR` | Directory with one file per secret, named after it (`service_secret`, …) | unset |
+| `PLATFORM_DB_PASSWORD` | Password of the platform database in Compose | `coworkers` |
 | `RUN_MAX_STEPS` | Model turns one run may take | `12` |
 | `RUN_LEASE_SECONDS` | How long a worker may hold a run without renewing | `60` |
 | `SCRIPTED_DELAY_MS` | Latency the stand-in model simulates per call, for load tests | `0` |
@@ -70,6 +76,20 @@ Set in `.env` (or the environment of a service). Defaults are in `src/coworkers/
 | `BUILD_NETWORK` | `host` if the image build cannot resolve names | unset |
 
 ## Secrets
+
+Three rules hold everywhere:
+
+- **A missing secret stops the process at start**, with the secret's name. Nothing falls back
+  to a built-in value.
+- **Secrets are never printed.** They are masked in logs, tracebacks and error pages.
+- **Each process is given only its own.**
+
+In production, do not use the files below. Mount each secret as a file and point `SECRETS_DIR`
+at the directory (Docker secrets, a Kubernetes secret volume, or a vault agent), or inject
+them as environment variables from the orchestrator's secret store. Both are read the same
+way.
+
+On a development machine:
 
 `bootstrap` generates them under `deploy/.secrets/`, one file per process, and keeps the
 platform's own secrets when it runs again. It does issue new credentials for the three
@@ -93,7 +113,13 @@ issues new ones. There is no overlap period for the old key; see the production 
 
 ## Scaling
 
-- **Workers** are the only thing that needs scaling for load. Capacity is
+- **Surface.** Run two or more replicas for failover: `--scale surface=2`. Each bot is listened
+  to by exactly one replica; when that replica stops, another takes its bots within seconds.
+  All replicas deliver. Bots are not rebalanced, so the first replica to start holds them all.
+- **Sharing between teams.** No agent holds more than `AGENT_MAX_RUNNING` workers at once and
+  no person starts more than `RUNS_PER_PERSON_PER_MINUTE` runs. Raise the first when you add
+  workers; the load benchmark sets it high because it runs a single agent.
+- **Workers** are the main thing that needs scaling for load. Capacity is
   `workers × WORKER_CONCURRENCY` runs at a time; a run takes as long as its model calls.
   [BENCHMARK.md](BENCHMARK.md) measured 0.32 runs per second per slot at 3 s of model time,
   linear up to 16 slots, and about 59 runs per second on one Postgres with model time removed.
@@ -166,6 +192,7 @@ Back up with `pg_dump`. Nothing deletes old runs yet: there is no retention job.
 ## Not suitable for production as it is
 
 Keycloak runs in development mode with a known admin password; people in the seed share one
-password; there is no TLS; secrets are files on disk; all processes use one database role;
-images are not scanned or signed. The full list, with the remedies, is in
+password; there is no TLS in front of anything; all processes use one database role; images
+are not scanned or signed. Set `ENVIRONMENT=production` and the platform itself refuses the
+settings that are only fit for a laptop, but it cannot check what is around it. The full list, with the remedies, is in
 [THREAT_MODEL.md](THREAT_MODEL.md#residual-risks).

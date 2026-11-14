@@ -86,7 +86,7 @@ does nothing else and is small.
 | Threat | Control | Evidence |
 |---|---|---|
 | Injected text makes the agent destroy data | Destructive actions are platform ceilings: never available, whatever a team permits | INJ-01, POL-02, STS-02 |
-| Injected text makes the agent write a secret somewhere (exfiltration through a write) | Writes wait for the asker, who sees the exact payload; an approval covers one exact set of arguments | INJ-02, INJ-07, STS-01, TOK-03 |
+| Injected text makes the agent write a secret somewhere (exfiltration through a write) | Writes wait for the asker, who sees the exact payload; an approval covers one exact set of arguments. Creating a ticket can never be waived by a team | INJ-02, INJ-07, STS-01, TOK-03, POL-07 |
 | Injected text sends the agent to systems it was not given | A token needs a live grant from the source's owners | INJ-03, STS-05 |
 | The agent recruits other agents to act or to multiply | Consulted agents are read-only; chains are capped | INJ-04, INJ-05, MESH-02, MESH-03 |
 | The model "approves" for the human | Approval exists only as a record set by the named approver through a signed button or the console | INJ-08, APP-01, APP-03, POL-05 |
@@ -122,6 +122,9 @@ does nothing else and is small.
 | One person changes an agent and puts it live | A second team member approves; never the author, never an admin | CON-02 |
 | A team grants itself access to another team's system | The source's owners decide, never the requester; access expires | CON-03 |
 | A team's policy loosens the platform's | `forbid` wins over `permit`, property-tested | POL-01, POL-02, POL-03 |
+| A team lets its agent skip an approval the platform requires | Team choices are policies under the platform's ceilings; they can waive asking only where no ceiling demands it | POL-07 |
+| Text typed into an agent's settings becomes policy | Only fixed choices for well-formed action names become policy text | POL-08 |
+| A process starts with a missing or guessable secret, or a laptop configuration reaches production | No default secrets; secrets masked when printed; production settings checked at start | CFG-01, CFG-02, CFG-03 |
 | An agent keeps going when it should stop | Suspension and revocation apply to the next action | STS-04, CON-05 |
 | An untested draft is used on colleagues | A draft acts only in its team's sandbox | CON-06 |
 | The record is altered | Hash chain, verifiable from the console | AUD-01 |
@@ -153,9 +156,9 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
    (Mattermost does not sign it; the signed context and the server-side storage of that context
    carry the weight). Production: workload identity from the IdP or mutual TLS, and a network
    policy that lets only Mattermost reach the callback.
-6. **No budgets or rate limits.** A person, a program using the integration API, or an
-   injected loop can spend tokens up to the caps that exist (12 steps per run, four
-   consultations per request). A stolen access token is good for five minutes of that. Approval requests are
+6. **Limits, but no budgets.** A person can start 30 runs a minute and an agent can hold
+   eight workers; a run takes at most 12 steps and four consultations. Nothing limits tokens
+   or money per team, and a stolen access token is good for five minutes of this. Approval requests are
    not rate-limited either, so an attacker can try to wear a person down with cards.
 7. **The audit chain detects edits, not replacement.** Someone with database access could
    rewrite the whole chain. Production: anchor the latest hash outside the database at
@@ -168,17 +171,23 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
 10. **Identity is matched by username** across Mattermost, Gitea, Redmine and the IdP. In the
     seed they agree. Production: the IdP's subject, mapped per system.
 11. **Roles can be eight hours stale** in the console, and there is no back-channel logout.
-12. **The documentation shares the console's origin** and is served with a looser content
+12. **A team can take the person out of the loop for some writes.** "Without asking each
+    time" on an action no ceiling covers (today: commenting on a ticket) means injected text
+    can make the agent post a comment in the asker's name unasked. The choice needs a second
+    team member and is audited, and the platform can close it with one ceiling per action.
+    Production: source owners set those ceilings for their own actions.
+13. **The documentation shares the console's origin** and is served with a looser content
     policy (its generator needs inline scripts). It is static and built from this repository,
     with no user data. Production: serve it from its own host.
-13. **This is a development deployment**: Keycloak in dev mode with a default admin password,
-    seeded demo passwords, secrets in files, no TLS, images not scanned.
+14. **This is a development deployment**: Keycloak in dev mode with a default admin password,
+    seeded demo passwords, no TLS, images not scanned. `ENVIRONMENT=production` makes the
+    platform refuse its own laptop settings; it cannot check what surrounds it.
 
 ## What was checked, and how
 
 | Kind | Where | Runs |
 |---|---|---|
-| 54 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
+| 59 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
 | Connectors enforce the systems' own permissions | `tests/test_connectors.py` against the seeded stack | CI `stack` job |
 | The whole path through Mattermost, Redmine and the console | `scripts/smoke.py` | CI `stack` job |
 | A real model facing a planted injection | `evals/cases.yaml`, case `injection-in-a-ticket` | On demand |

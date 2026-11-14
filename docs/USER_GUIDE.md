@@ -85,6 +85,7 @@ are asked again. Requests also appear in the console under **Waiting for you**.
 | It cannot work in this channel | Private channels and group messages are kept out of AI tools by company policy. Nothing was stored or sent to a model | Ask in a direct message or an open channel |
 | You do not have access | The system refused you, not the agent | Ask the system's owners for access, as you would without an agent |
 | It is not allowed to do that | Some actions, like deleting, are closed to every agent | Do it yourself in the system |
+| That is a lot of questions in one minute | Each person can start a limited number of questions per minute, so one flood does not slow everyone down | Wait a moment and ask again |
 | It has no access to that system | Its team has not been given that source | Ask the agent's team, or another agent |
 
 ### Your history
@@ -124,6 +125,15 @@ On the agent's page, **Change** opens:
 - **Instructions.** Your team's part, in plain sentences: who it helps, what to rely on, what
   to avoid. The rules about sources, dates and approvals are added by the platform and cannot
   be removed here.
+
+- **Model.** One of the models the platform offers. Leave it at `default` unless you have a
+  reason.
+- **Steps per question.** How long it may keep working on one question. Lower it for an agent
+  that should answer fast or not at all.
+- **What it may do.** For each action of its sources, leave it as the platform decides, turn
+  it **Off**, or, for some changes, let it act **Without asking each time**. The platform's
+  limits always win: for example, creating a ticket always needs the approval of the person
+  it is created for, and nothing can be deleted.
 
 Saving creates a new version. Old versions are kept.
 

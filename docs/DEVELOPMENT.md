@@ -128,6 +128,9 @@ policy change unless one of its actions should be forbidden outright.
 
 Policies are Cedar files in `policies/`. `forbid` always wins over `permit`.
 
+- Teams do not write Cedar. Their per-action choices in the console ("off", "without asking
+  each time") are turned into policies about their own agent by `policy/team.py` and passed
+  to the engine with each decision.
 - A `forbid` in `platform.cedar` is a limit no team can lift. Give each policy one `@id`; the
   id is what the audit log and the console show.
 - Every fact a policy uses comes from `sts/service.py`, read from the platform's records. A
