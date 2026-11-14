@@ -30,9 +30,8 @@ from coworkers.sts import Denied, Granted, NeedsApproval, TokenIssuer, TokenServ
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    if not settings.service_secret:
-        raise RuntimeError("SERVICE_SECRET is not set; run `python -m coworkers.bootstrap`")
-    pool = await open_pool(settings.database_url)
+    settings.secret("service_secret")  # fail at start, not on the first token request
+    pool = await open_pool(settings.secret("database_url"))
     await apply_schema(pool)
     issuer = TokenIssuer.from_file(settings.sts_key_file, settings.sts_issuer)
     app.state.issuer = issuer
@@ -61,7 +60,7 @@ app = FastAPI(
 # database. Over plain HTTP on localhost here; set COOKIE_SECURE=true behind TLS.
 app.add_middleware(
     SessionMiddleware,
-    secret_key=get_settings().session_secret or "unset",
+    secret_key=get_settings().secret("session_secret"),
     session_cookie=auth.COOKIE,
     max_age=auth.SESSION_HOURS * 3600,
     same_site="lax",
@@ -115,7 +114,7 @@ async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
 def service_caller(authorization: str = Header(default="")) -> None:
     """Only platform services may ask for tokens. A shared secret here; workload identity
     from the IdP in production (see docs/THREAT_MODEL.md)."""
-    expected = f"Bearer {get_settings().service_secret}"
+    expected = f"Bearer {get_settings().secret('service_secret')}"
     if not hmac.compare_digest(authorization.encode(), expected.encode()):
         raise HTTPException(401, "invalid service credential")
 
@@ -163,7 +162,7 @@ async def mattermost_action(body: dict[str, Any], request: Request) -> dict[str,
     ``user_name`` says who clicked.
     """
     context = body.get("context") or {}
-    secret, signature = get_settings().action_secret, str(context.get("sig", ""))
+    secret, signature = get_settings().secret("action_secret"), str(context.get("sig", ""))
     pool = request.app.state.pool
     user_name, user_id = str(body.get("user_name", "")), str(body.get("user_id", ""))
     kind = context.get("kind", "approval")

@@ -10,6 +10,7 @@ import httpx
 import pytest
 from joserfc.jwk import ECKey
 from psycopg.types.json import Jsonb
+from pydantic import SecretStr
 
 from coworkers import approvals, audience, skills
 from coworkers.agent.gateway import ActionGateway, Result, is_restricted
@@ -105,7 +106,7 @@ class FakeMattermost:
 
 @pytest.fixture
 async def bot(pool: Pool, monkeypatch: pytest.MonkeyPatch) -> Bot:
-    monkeypatch.setattr(get_settings(), "action_secret", "button-key")
+    monkeypatch.setattr(get_settings(), "action_secret", SecretStr("button-key"))
     async with pool.connection() as conn:
         await conn.execute(
             "INSERT INTO agent_versions (agent_id, version, manifest, created_by, approved_by) "

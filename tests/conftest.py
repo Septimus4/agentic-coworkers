@@ -7,6 +7,7 @@ threat model. ``pytest -m safety --safety-report=docs/SAFETY.md`` runs those tes
 the table, so the document cannot drift from what is actually checked.
 """
 
+import os
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -14,15 +15,18 @@ from typing import Any
 import psycopg
 import pytest
 
-from coworkers.config import get_settings
-from coworkers.store.db import Pool, apply_schema, open_pool
+# The console app signs its session cookie at import time. Tests need a value, not a real one.
+os.environ.setdefault("SESSION_SECRET", "for-tests-only")
+
+from coworkers.config import get_settings  # noqa: E402
+from coworkers.store.db import Pool, apply_schema, open_pool  # noqa: E402
 
 TEST_DATABASE = "coworkers_test"
 
 
 def _test_database_url() -> str:
     """Tests truncate tables, so they get their own database next to the real one."""
-    url = get_settings().database_url
+    url = get_settings().secret("database_url")
     try:
         with psycopg.connect(url, connect_timeout=2, autocommit=True) as conn:
             exists = conn.execute(

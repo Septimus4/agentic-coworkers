@@ -185,12 +185,10 @@ def build_model(settings: Settings) -> Model:
     """``MODEL_DEFAULT=scripted`` selects the rule-based stand-in, for CI and load runs."""
     if settings.model_default == "scripted":
         return ScriptedModel(rule_based, delay_seconds=settings.scripted_delay_ms / 1000)
-    if not settings.openai_api_key:
-        raise SystemExit("OPENAI_API_KEY is not set (or set MODEL_DEFAULT=scripted)")
     return ChatCompletionsModel(
         model=settings.model_default,
         base_url=settings.openai_base_url,
-        api_key=settings.openai_api_key,
+        api_key=settings.secret("openai_api_key"),
     )
 
 
@@ -204,9 +202,11 @@ async def main() -> None:
     telemetry.setup("worker")
     settings = get_settings()
     model = build_model(settings)
-    pool = await open_pool(settings.database_url)
+    pool = await open_pool(settings.secret("database_url"))
     await apply_schema(pool)
-    gateway = ActionGateway(pool, HttpTokenClient(settings.api_url, settings.service_secret))
+    gateway = ActionGateway(
+        pool, HttpTokenClient(settings.api_url, settings.secret("service_secret"))
+    )
     log.info(
         "worker %s up, model %s, %d runs at a time",
         WORKER,

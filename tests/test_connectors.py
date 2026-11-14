@@ -31,9 +31,9 @@ ENGINEER = "lee.kowalski"  # member of Engineering only
 def _secrets() -> dict[str, str]:
     settings = get_settings()
     env = {
-        "REDMINE_API_KEY": settings.redmine_api_key,
-        "GITEA_TOKEN": settings.gitea_token,
-        "BOOKSTACK_TOKEN": settings.bookstack_token,
+        "REDMINE_API_KEY": settings.redmine_api_key.get_secret_value(),
+        "GITEA_TOKEN": settings.gitea_token.get_secret_value(),
+        "BOOKSTACK_TOKEN": settings.bookstack_token.get_secret_value(),
     }
     if not all(env.values()):
         pytest.skip("run `python -m coworkers.bootstrap` first")

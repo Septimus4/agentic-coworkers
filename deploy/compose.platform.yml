@@ -10,9 +10,17 @@ x-platform: &platform
     network: ${BUILD_NETWORK:-default}
   image: coworkers:dev
   restart: unless-stopped
+  # Platform processes run as an unprivileged user and write nothing but their volumes.
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 
 x-common-env: &common-env
-  DATABASE_URL: postgresql://coworkers:coworkers@platform-db:5432/coworkers
+  # A development default. Set PLATFORM_DB_PASSWORD anywhere that is not a laptop; with
+  # ENVIRONMENT=production the platform refuses to start on the default.
+  DATABASE_URL: postgresql://coworkers:${PLATFORM_DB_PASSWORD:-coworkers}@platform-db:5432/coworkers
+  ENVIRONMENT: ${ENVIRONMENT:-development}
   STS_ISSUER: http://api:8000/sts
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel:4318
 
@@ -28,7 +36,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: coworkers
-      POSTGRES_PASSWORD: coworkers
+      POSTGRES_PASSWORD: ${PLATFORM_DB_PASSWORD:-coworkers}
       POSTGRES_DB: coworkers
     ports:
       - "127.0.0.1:${PLATFORM_DB_PORT:-5433}:5432"

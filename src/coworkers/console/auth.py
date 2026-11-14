@@ -47,7 +47,7 @@ def _idp() -> Any:
     oauth.register(
         "idp",
         client_id=settings.oidc_client_id,
-        client_secret=settings.oidc_client_secret,
+        client_secret=settings.secret("oidc_client_secret"),
         server_metadata_url=f"{base}/.well-known/openid-configuration",
         client_kwargs={"scope": "openid profile email", "code_challenge_method": "S256"},
     )

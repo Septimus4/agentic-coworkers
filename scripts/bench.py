@@ -43,7 +43,7 @@ def main() -> None:
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
 
-    db: Any = psycopg.connect(get_settings().database_url, autocommit=True)
+    db: Any = psycopg.connect(get_settings().secret("database_url"), autocommit=True)
     db.row_factory = dict_row
     batch = uuid4().hex[:8]
     version = db.execute("SELECT published_version FROM agents WHERE id = 'eng-oncall'").fetchone()[

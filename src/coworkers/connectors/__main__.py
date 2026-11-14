@@ -12,6 +12,7 @@ import sys
 import uvicorn
 
 from coworkers import telemetry
+from coworkers.config import get_settings
 from coworkers.connectors import code, tickets, wiki
 from coworkers.connectors.base import Connector, jwks_verifier
 
@@ -26,19 +27,20 @@ def build(source: str) -> Connector:
         verifier=jwks_verifier(os.environ["STS_JWKS_URL"], issuer=issuer, audience=audience),
     )
     public = os.environ.get("PUBLIC_URL")
+    settings = get_settings()  # the credential may come from the environment or SECRETS_DIR
     if source == "tickets":
         backend = tickets.Redmine(
-            os.environ["REDMINE_URL"], os.environ["REDMINE_API_KEY"], public_url=public
+            os.environ["REDMINE_URL"], settings.secret("redmine_api_key"), public_url=public
         )
         return tickets.build(connector, backend)
     if source == "code":
         return code.build(
             connector,
-            code.Gitea(os.environ["GITEA_URL"], os.environ["GITEA_TOKEN"], public_url=public),
+            code.Gitea(os.environ["GITEA_URL"], settings.secret("gitea_token"), public_url=public),
         )
     if source == "wiki":
         backend = wiki.BookStack(
-            os.environ["BOOKSTACK_URL"], os.environ["BOOKSTACK_TOKEN"], public_url=public
+            os.environ["BOOKSTACK_URL"], settings.secret("bookstack_token"), public_url=public
         )
         return wiki.build(connector, backend)
     raise SystemExit(f"unknown connector {source!r}; expected tickets, code or wiki")

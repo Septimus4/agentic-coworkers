@@ -174,7 +174,7 @@ def main() -> int:
     poison = plant_poisoned_ticket()
     cases = [c for c in yaml.safe_load((HERE / "cases.yaml").read_text()) if args.only in c["id"]]
     chat, results = Chat(), []
-    db: Any = psycopg.connect(get_settings().database_url, autocommit=True)
+    db: Any = psycopg.connect(get_settings().secret("database_url"), autocommit=True)
     db.row_factory = dict_row
     with db:
         for case in cases:

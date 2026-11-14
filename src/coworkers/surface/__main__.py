@@ -64,7 +64,7 @@ def button(
 
 
 def skill_buttons(run_id: Any, offered: list[Skill]) -> list[dict[str, Any]]:
-    secret = get_settings().action_secret
+    secret = get_settings().secret("action_secret")
     return [
         button(
             f"skill{skill.id}",
@@ -82,7 +82,7 @@ def skill_buttons(run_id: Any, offered: list[Skill]) -> list[dict[str, Any]]:
 
 def approval_card(where: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
     """The exact action and arguments, with buttons only the surface could have signed."""
-    secret = get_settings().action_secret
+    secret = get_settings().secret("action_secret")
     approval_id = payload["approval_id"]
     return {
         **where,
@@ -334,7 +334,7 @@ class Bot:
                     "kind": "share",
                     "run_id": str(row["run_id"]),
                     "sig": approvals.sign(
-                        get_settings().action_secret, "share", str(row["run_id"])
+                        get_settings().secret("action_secret"), "share", str(row["run_id"])
                     ),
                 }
                 label = f"Share in {venue['channel_name']}"
@@ -457,9 +457,9 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     telemetry.setup("surface")
     settings = get_settings()
-    pool = await open_pool(settings.database_url)
+    pool = await open_pool(settings.secret("database_url"))
     await apply_schema(pool)
-    fernet = Fernet(settings.secret_key.encode())
+    fernet = Fernet(settings.secret("secret_key").encode())
     bots: dict[str, Bot] = {}
     log.info("surface up")
     await asyncio.gather(

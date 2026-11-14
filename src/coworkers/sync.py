@@ -30,7 +30,7 @@ BOOTSTRAP_APPROVER = "platform-bootstrap"
 
 async def main() -> None:
     settings = get_settings()
-    pool = await open_pool(settings.database_url)
+    pool = await open_pool(settings.secret("database_url"))
     await apply_schema(pool)
     issuer = TokenIssuer.from_file(settings.sts_key_file, settings.sts_issuer)
     for path in sorted(Path("sources").glob("*.yaml")):

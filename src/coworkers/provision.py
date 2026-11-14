@@ -125,10 +125,10 @@ async def reconcile(pool: Pool, admin: Mattermost, fernet: Fernet) -> int:
 async def main(*, once: bool = False) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     settings = get_settings()
-    pool = await open_pool(settings.database_url)
+    pool = await open_pool(settings.secret("database_url"))
     await apply_schema(pool)
-    admin = Mattermost(settings.mattermost_url, settings.mattermost_admin_token)
-    fernet = Fernet(settings.secret_key.encode())
+    admin = Mattermost(settings.mattermost_url, settings.secret("mattermost_admin_token"))
+    fernet = Fernet(settings.secret("secret_key").encode())
     log.info("provisioner up")
     while True:
         try:
