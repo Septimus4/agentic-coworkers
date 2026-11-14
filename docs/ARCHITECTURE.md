@@ -65,7 +65,7 @@ Credentials are split so that no single process can act alone:
 
 | Process | Holds | Cannot do |
 |---|---|---|
-| Surface | Bot tokens (encrypted at rest), button-signing key | Call a model or any source system |
+| Surface | Bot tokens (encrypted at rest), button-signing key | Call a model or any source system. It alone decides where an answer is posted |
 | Worker | Model API key, a service secret for the API | Post to chat, sign tokens, approve its own requests, reach a source without a token |
 | API / token service / console | Token signing key, button-signing key, IdP client secret, session key | Reach chat or source systems |
 | Provisioner | Mattermost credential for managing bots, key that encrypts bot tokens | Call a model, sign tokens, reach a source system |
@@ -106,8 +106,12 @@ sequenceDiagram
   M-->>W: answer with sources
   W->>PG: outbox reply · run done
   SF->>PG: take outbox row
-  SF->>MM: reply in thread
+  SF->>SF: audience rule: the repository is members-only
+  SF->>MM: answer as a direct message to lee, notice in the thread
 ```
+
+Had the answer used only sources open to all staff, the last step would post it in the thread
+(see [Who hears the answer](#who-hears-the-answer)).
 
 In a restricted channel the flow stops at step 3: the surface posts a fixed refusal, writes an
 audit event without content, and creates no run. No model is called.
@@ -132,6 +136,51 @@ flowchart TD
 
 The worker sends only identifiers. Who asked, where, and what the agent may use are read from
 the platform's own tables, so a worker cannot claim wider access for itself.
+
+## Who hears the answer
+
+Rule 1 has two halves. The token path covers the first: an agent reads sources as the person
+asking. This covers the second: what it then says must not reach people who could not have
+read it themselves. Foo's data makes this concrete: `#eng-all` has 1,335 members, and 75 of
+them have no access to the code repositories or to the `eng` ticket project.
+
+```mermaid
+flowchart TD
+  R["Connector returns items, each marked<br/>audience: everyone | restricted"] --> G["Action gateway records it per result<br/>(no mark, or mark cut off: restricted)"]
+  G --> D{"Surface, at delivery:<br/>did the run use anything restricted,<br/>or continue a run that did?"}
+  D -- "no" --> T["Post in the thread,<br/>with skill buttons"]
+  D -- "asked in a direct message" --> T
+  D -- "yes, asked in a channel" --> P["Direct message to the asker<br/>+ one-line notice in the thread"]
+  P --> S{"Asker clicks<br/>Share in #channel"}
+  S -- "yes" --> A["Posted in the thread under their name<br/>audit: answer.shared"]
+```
+
+- **Who marks.** Each connector, from the source system: a Redmine project that is not public,
+  a private Gitea repository, are `restricted`. The wiki account sees only what all staff see,
+  so its items are `everyone`.
+- **Who decides.** The surface, from what the gateway recorded, not the model and not the
+  worker's reply. Approval cards follow the same rule, since their arguments may quote what was
+  read.
+- **It carries over.** A run started from a button under a private answer inherits "restricted",
+  even if it reads nothing itself, and only the original asker can start it.
+- **A person can widen the audience, the agent cannot.** "Share" is the asker's decision, taken
+  under their name and audited. See [decision 0010](decisions/0010-strict-audience-rule.md).
+
+## Skills: asking without writing a prompt
+
+A skill is a label, an instruction and optionally an emoji, stored on the agent version. It is
+only a shorter way to ask: the run acts as the person who triggered it and goes through the
+same policy, approvals and audience rule.
+
+| Trigger | What happens |
+|---|---|
+| Mention the agent with no question (or "help") | It replies with its description and one button per skill. No model is called |
+| A button under an answer, or in that menu | A new run continues the earlier one: same thread, the earlier question and answer as context, acting as whoever clicked |
+| The skill's emoji on any message (🎫 on an incident report) | A run about that message, acting as the person who reacted, not its author. Refused in restricted channels like a mention |
+
+Buttons carry a signature over what they stand for, made with the key only the surface and
+the API hold; Mattermost keeps the button's context on the server. One callback endpoint
+serves approvals, skills and sharing, and a signature for one kind cannot be used for another.
 
 ## Approving an action
 
@@ -396,7 +445,9 @@ the tools of sources they hold a live grant for.
 | Provisioner; surface follows the registry (publish and kill switch without restart) | Built; name check tested, the rest verified live and by `scripts/smoke.py` |
 | Services authenticate with IdP-issued credentials | Not built: workers still present a shared service secret to the token endpoint |
 | Add a source from the console, policy replay, budgets and rate limits | Not built |
-| Reactions, skill buttons and forms, audience rule (DM fallback) | Not built |
+| Audience rule: private delivery, notice in the room, share by the asker | Built, tested; verified live by `scripts/smoke.py` |
+| Skills: menu, buttons under answers, emoji on a message | Built, tested; verified live by `scripts/smoke.py` |
+| Skill forms (parameters in a dialog) | Not built |
 | Mesh (`ask_agent`, directory) | Not built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |
 | Evals, load benchmark | Not built |

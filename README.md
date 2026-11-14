@@ -50,8 +50,14 @@ scripts/compose.sh up -d --wait api tickets code wiki-connector provisioner surf
 ```
 
 Then open Mattermost at http://localhost:8065, sign in as `lee.kowalski` / `Foo-User-2026!`,
-and in `#eng-all` write `@eng-oncall who owns billing?`. In `#incidents`, ask it to open a
-postmortem ticket and you will get an approval card.
+and try, in `#eng-all` or `#incidents`:
+
+- `@eng-oncall who owns billing?` The answer comes from a private repository that 75 people
+  in the channel cannot open, so it arrives as a direct message with a **Share in eng-all**
+  button, and the thread gets a one-line notice.
+- `@eng-oncall` with nothing else: it shows its skills as buttons.
+- Put the 🎫 emoji (`:ticket:`) on any message: it drafts a ticket about that message and asks
+  you to approve the exact fields before anything is created, in your name.
 
 **The console** is at http://localhost:8000. Sign-in goes through Keycloak, which holds Foo's
 people and their teams; every seeded person has the password `Foo-User-2026!`.

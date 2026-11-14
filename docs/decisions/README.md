@@ -15,3 +15,4 @@ old ones, supersede them.
 | [0007](0007-own-agent-loop.md) | Our own agent loop instead of a framework |
 | [0008](0008-console-roles-from-idp-groups.md) | Console roles come from IdP groups; console rules are plain code |
 | [0009](0009-drafts-act-only-in-the-sandbox.md) | A draft agent can act, but only in the console sandbox |
+| [0010](0010-strict-audience-rule.md) | A strict audience rule, with sharing left to the asker |
