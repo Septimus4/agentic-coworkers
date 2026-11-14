@@ -101,3 +101,13 @@ def test_rule_based_stand_in_asks_for_the_right_tool_then_reports() -> None:
     assert ticket.tool_calls[0].arguments["subject"] == "the email outage"
     done = rule_based([Message("user", "x"), Message("tool", "created #7", tool_call_id="c")], [])
     assert "created #7" in done.text
+
+
+def test_rule_based_stand_in_handles_a_ticket_skill_started_from_an_emoji() -> None:
+    text = (
+        "lee asks in #incidents:\nOpen a ticket in the eng project for the problem discussed "
+        "here.\n\nThe message this is about, written by sam:\ncheckout latency is 4x"
+    )
+    (call,) = rule_based([Message("user", text)], []).tool_calls
+    assert call.name == "tickets.create"
+    assert call.arguments["subject"] == "checkout latency is 4x"

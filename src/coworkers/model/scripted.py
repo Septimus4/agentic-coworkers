@@ -33,10 +33,12 @@ class ScriptedModel:
 
 _OWNER = re.compile(r"who owns ([a-z0-9-]+)", re.I)
 _TICKET = re.compile(r"open .*ticket.* for (.+?)[.?!]?$", re.I | re.S)
+# A ticket skill started from an emoji: the instruction, then the message it is about.
+_TICKET_ABOUT = re.compile(r"open a ticket.*\nThe message this is about[^\n]*\n(.+)$", re.I | re.S)
 
 
 def rule_based(messages: Sequence[Message], tools: Sequence[ToolSpec]) -> Turn:
-    """A stand-in model that follows two fixed rules. No network, no key, same every time.
+    """A stand-in model that follows three fixed rules. No network, no key, same every time.
 
     It exists so the whole pipeline (chat, queue, policy, tokens, connectors, approvals) can
     be exercised end to end in CI and under load without paying for or depending on a
@@ -47,6 +49,10 @@ def rule_based(messages: Sequence[Message], tools: Sequence[ToolSpec]) -> Turn:
         return Turn(text=f"Done. The system answered:\n{last.content[:600]}")
     question = last.content.rsplit("\n", 1)[-1]
     call_id = f"call_{len(messages)}"
+    if match := _TICKET_ABOUT.search(last.content):
+        about = match.group(1).strip()
+        arguments = {"project": "eng", "subject": about[:120], "description": about[:500]}
+        return Turn(tool_calls=(ToolCall(call_id, "tickets.create", arguments),))
     if match := _TICKET.search(question):
         subject = match.group(1).strip()[:120]
         arguments = {"project": "eng", "subject": subject, "description": question[:500]}
