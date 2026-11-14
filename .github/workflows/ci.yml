@@ -3,10 +3,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  # Format, lint, types and the test suite. Needs only Postgres; tests that need Foo's
+  # systems skip here and run in the job below.
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16-alpine
@@ -19,8 +27,8 @@ jobs:
           --health-cmd "pg_isready -U coworkers" --health-interval 5s
           --health-timeout 5s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
       - run: uv sync --frozen
@@ -28,3 +36,46 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pyright
       - run: uv run pytest -q
+
+  # The whole thing, from a clean clone: Foo's systems restored from the seed, the IdP, the
+  # platform in containers, then the connector tests and the end-to-end smoke test through
+  # Mattermost, Redmine and the console. The rule-based stand-in replaces the model, so this
+  # needs no key and gives the same result every time.
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MODEL_DEFAULT: scripted
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Start Foo's systems from the seed
+        run: |
+          cp .env.example .env
+          # Not `--wait`: Redmine restarts once while its database is still being restored,
+          # and `--wait` gives up at the first unhealthy report.
+          docker compose -p takehome up -d
+          timeout 900 sh -c 'until [ "$(docker compose -p takehome ps --format "{{.Service}} {{.Health}}" | grep -cv " healthy$")" = "0" ]; do sleep 5; done'
+          docker compose -p takehome ps
+      - name: Bootstrap credentials and the IdP realm
+        run: uv run python -m coworkers.bootstrap
+      - name: Start the IdP and the platform
+        run: |
+          scripts/compose.sh up -d keycloak
+          scripts/compose.sh up -d api tickets code wiki-connector provisioner surface worker
+          timeout 300 sh -c 'until curl -fsS localhost:8000/healthz > /dev/null; do sleep 2; done'
+          timeout 300 sh -c 'until curl -fsS localhost:8180/realms/foo/.well-known/openid-configuration > /dev/null; do sleep 3; done'
+          timeout 180 sh -c 'until scripts/compose.sh logs surface 2>&1 | grep -q "eng-oncall connected"; do sleep 2; done'
+      - name: Connector tests against the live systems
+        run: uv run pytest -q tests/test_connectors.py
+      - name: End-to-end smoke test
+        run: uv run python scripts/smoke.py
+      - name: Logs, if anything failed
+        if: failure()
+        run: |
+          scripts/compose.sh ps -a
+          docker compose -p takehome logs --tail 40 redmine mattermost gitea wiki 2>&1 | tail -120
+          scripts/compose.sh logs --tail 150 sync provisioner surface worker api tickets code wiki-connector 2>&1 | grep -v "httpx HTTP Request"

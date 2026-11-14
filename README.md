@@ -77,6 +77,8 @@ second team member approves it.
 - **No model key?** `MODEL_DEFAULT=scripted scripts/compose.sh up -d worker` runs a rule-based
   stand-in that exercises the whole pipeline (it only understands "who owns X" and "open a
   ticket for X").
+- **Redmine reported unhealthy on the very first start?** It restarts once while its database
+  is still being restored from the seed. Run the same `docker compose ... up -d --wait` again.
 - **Image build cannot download packages?** Some hosts give the build sandbox no DNS. Set
   `BUILD_NETWORK=host` in `.env` and build again.
 - **Containers need outbound internet** to reach the model. If the worker logs connection
@@ -85,6 +87,9 @@ second team member approves it.
 - **Traces and metrics:** `scripts/compose.sh up -d otel`, then Grafana at
   http://localhost:3001 (Explore → Tempo). Each request is one trace, from the chat message
   through the model, the policy decision, the connector and the approval.
+- **CI** (GitHub Actions) runs the checks, and in a second job does everything above from a
+  clean clone with the stand-in model: Foo's systems from the seed, the IdP, the platform,
+  the connector tests and the smoke test. About five minutes.
 - **Checks:** `uv run ruff check . && uv run pyright && uv run pytest -q`, and
   `uv run python scripts/smoke.py` for the end-to-end path through Mattermost, Redmine and
   the console (it signs in through Keycloak, so Keycloak must be up).

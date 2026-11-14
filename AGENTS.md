@@ -91,7 +91,9 @@ uv run python scripts/smoke.py            # end-to-end check through Mattermost
 scripts/dev-up.sh ; scripts/dev-down.sh   # logs in .run/
 ```
 
-All four checks (format, lint, types, tests) must pass before a commit. CI runs the same.
+All four checks (format, lint, types, tests) must pass before a commit. CI runs the same in
+its `checks` job; its `stack` job starts Foo's systems from the seed, the IdP and the platform
+with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
 
 ## How to work here
 
@@ -115,7 +117,8 @@ All four checks (format, lint, types, tests) must pass before a commit. CI runs 
 - Database tests need the platform Postgres (`platform-db`, port 5433) and run in their own
   database, `coworkers_test`, which they truncate. They skip if Postgres is down.
 - `tests/test_connectors.py` runs against the live Foo stack with real tokens and skips when
-  the stack or the connector secrets under `deploy/.secrets/` are missing. Not in CI yet.
+  the stack or the connector secrets under `deploy/.secrets/` are missing. CI runs it in the
+  `stack` job.
 - `uv run python scripts/smoke.py` is the end-to-end check through the real Mattermost: a
   question, an approval card, a wrong-user click, the approval, and the ticket in Redmine.
   Then it signs in to the console through Keycloak as two people, checks their roles, and
@@ -166,6 +169,8 @@ All four checks (format, lint, types, tests) must pass before a commit. CI runs 
   Bots cannot post ephemeral messages; private delivery is a direct message.
 - **Almost everything in Gitea and the `eng` Redmine project is members-only**, so most answers
   of `eng-oncall` are delivered privately. That is the audience rule working, not a bug.
+- **`docker compose up --wait` on Foo's stack can fail on a clean machine**: Redmine restarts
+  once during the seed restore. CI polls for health instead; do not "fix" Foo's compose file.
 - **Secrets are one file per process** under `deploy/.secrets/`. When a process needs a new
   secret, add it to that process's file in `bootstrap.py` and its `env_file` in the compose
   overlay. Never give the worker `surface.env`, `actions.env` or a connector's file.
