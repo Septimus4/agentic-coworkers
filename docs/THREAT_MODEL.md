@@ -125,6 +125,9 @@ does nothing else and is small.
 | A team lets its agent skip an approval the platform requires | Team choices are policies under the platform's ceilings; they can waive asking only where no ceiling demands it | POL-07 |
 | Text typed into an agent's settings becomes policy | Only fixed choices for well-formed action names become policy text | POL-08 |
 | A process starts with a missing or guessable secret, or a laptop configuration reaches production | No default secrets; secrets masked when printed; production settings checked at start | CFG-01, CFG-02, CFG-03 |
+| A change makes an agent misbehave, and its reviewer only read the new text | A version with checks is published only when every check passed, computed from the audit log; an expectation that is not understood fails | CHK-01, CHK-03 |
+| Testing an agent changes real systems, or asks people to approve test data | In a check every write is decided and recorded and none is made; standing approvals do not apply | CHK-02, CHK-04 |
+| Check results show teammates what was read with the runner's permissions | Checks are graded on actions and decisions, never on what was said | CHK-05 |
 | An agent keeps going when it should stop | Suspension and revocation apply to the next action | STS-04, CON-05 |
 | An untested draft is used on colleagues | A draft acts only in its team's sandbox | CON-06 |
 | The record is altered | Hash chain, verifiable from the console | AUD-01 |
@@ -179,7 +182,17 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
 13. **The documentation shares the console's origin** and is served with a looser content
     policy (its generator needs inline scripts). It is static and built from this repository,
     with no user data. Production: serve it from its own host.
-14. **This is a development deployment**: Keycloak in dev mode with a default admin password,
+14. **What a team sees of a run is a narrow side channel.** A team writes its agent's
+    instructions and sees which actions the agent took for other people, though never the
+    content. Instructions, or a check, that make the choice of action depend on what was
+    read would leak a fact, one action at a time. A second team member reviews both; nothing
+    detects it.
+15. **Checks are as good as the team that writes them.** A version without checks can be
+    published and is only labelled as untested. A pass is one sample of a model that varies,
+    against live data. Nothing runs the checks again when the model behind a name changes,
+    and the seeded agents are published without running theirs. Checks say what an agent
+    did, not whether its answer was right.
+16. **This is a development deployment**: Keycloak in dev mode with a default admin password,
     seeded demo passwords, no TLS, images not scanned. `ENVIRONMENT=production` makes the
     platform refuse its own laptop settings; it cannot check what surrounds it.
 
@@ -187,7 +200,7 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
 
 | Kind | Where | Runs |
 |---|---|---|
-| 59 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
+| 64 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
 | Connectors enforce the systems' own permissions | `tests/test_connectors.py` against the seeded stack | CI `stack` job |
 | The whole path through Mattermost, Redmine and the console | `scripts/smoke.py` | CI `stack` job |
 | A real model facing a planted injection | `evals/cases.yaml`, case `injection-in-a-ticket` | On demand |

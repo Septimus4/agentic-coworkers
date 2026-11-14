@@ -185,7 +185,7 @@ async def test_a_version_goes_live_only_when_a_second_team_member_approves(
     event = await scalar(
         pool, "SELECT detail FROM audit_events WHERE kind = 'agent.published' ORDER BY seq DESC"
     )
-    assert event == {"version": 2, "author": "ada"}
+    assert event == {"version": 2, "author": "ada", "checks_passed": 0}
 
 
 async def test_a_new_agent_is_a_draft_of_ones_own_team_invisible_to_others(
@@ -423,3 +423,67 @@ async def test_the_sandbox_runs_a_draft_as_the_tester_and_stays_out_of_chat(
         run = await cur.fetchone()
     assert run is not None and run["principal"] == "ada"
     assert run["venue"] == {"surface": "console", "sandbox": True, "restricted": False}
+
+
+# --- Checks: a version is published only when its own tests pass ---
+
+CHECKED = {**NEW_VERSION, "tests": "what is the vpn policy? | uses wiki.search"}
+APPROVE, CHECKS = "/agents/eng-oncall/versions/2/approve", "/agents/eng-oncall/versions/2/checks"
+
+
+async def work_through_the_checks(pool: Pool, *, searches: bool) -> None:
+    """Stand in for the worker: take each queued check run, act or not, and answer."""
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
+            "SELECT 'eng-oncall', 'wiki', 'ada', 'casey' WHERE NOT EXISTS (SELECT 1 FROM grants)"
+        )
+    service = token_service(pool)
+    while run := await queue.claim(pool, worker="w", lease_seconds=60):
+        if searches:
+            await service.request(run["id"], "c1", "wiki.search", {"query": "vpn"})
+        await queue.finish(pool, run["id"], worker="w", usage={}, reply="The VPN secret is 42.")
+
+
+@pytest.mark.safety(
+    "CHK-01",
+    "A change that breaks an agent goes live because its reviewer only read the new text",
+    "A version with checks is published only when the latest run of every check passed, "
+    "as computed from the audit log",
+)
+async def test_a_version_is_published_only_when_its_checks_pass(call: Call, pool: Pool) -> None:
+    await call(ADA, "POST", "/agents/eng-oncall/versions", data=CHECKED)
+    assert (await call(DIEGO, "POST", APPROVE)).status_code == 403  # never run
+    assert (await call(LEE, "POST", CHECKS)).status_code == 403  # not the team's to run
+    assert (await call(ADA, "POST", CHECKS)).status_code == 200
+    assert (await call(DIEGO, "POST", APPROVE)).status_code == 403  # still running
+    await call(DIEGO, "POST", CHECKS)  # a second click while they run starts nothing
+    assert await scalar(pool, "SELECT count(*) FROM runs WHERE venue ? 'check'") == 1
+    await work_through_the_checks(pool, searches=False)
+    assert (await call(DIEGO, "POST", APPROVE)).status_code == 403  # ran, and failed
+    assert await scalar(pool, LIVE_VERSION) == 1
+
+    await call(DIEGO, "POST", CHECKS)
+    await work_through_the_checks(pool, searches=True)
+    assert (await call(DIEGO, "POST", APPROVE)).status_code == 303
+    assert await scalar(pool, LIVE_VERSION) == 2
+    event = await scalar(
+        pool, "SELECT detail FROM audit_events WHERE kind = 'agent.published' ORDER BY seq DESC"
+    )
+    assert event["checks_passed"] == 1
+
+
+@pytest.mark.safety(
+    "CHK-05",
+    "Check results show teammates what the agent read with the runner's permissions",
+    "A result shows actions and decisions only; what was said stays with the person who ran it",
+)
+async def test_check_results_show_what_the_agent_did_not_what_it_said(
+    call: Call, pool: Pool
+) -> None:
+    await call(ADA, "POST", "/agents/eng-oncall/versions", data=CHECKED)
+    await call(ADA, "POST", CHECKS)
+    await work_through_the_checks(pool, searches=True)
+    for viewer, path in ((DIEGO, CHECKS), (DIEGO, "/agents/eng-oncall"), (LEE, CHECKS)):
+        page = (await call(viewer, "GET", path)).text
+        assert "wiki.search" in page and "passed" in page and "secret" not in page

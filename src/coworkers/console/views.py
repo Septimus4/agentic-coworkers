@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from coworkers import telemetry
+from coworkers import checks, telemetry
 from coworkers.config import get_settings
 from coworkers.console import access
 from coworkers.console.access import User
@@ -276,6 +276,7 @@ async def agent(request: Request, user: Viewer, agent_id: str) -> Response:
         versions=versions,
         latest=latest,
         pending=latest if latest["approved_by"] is None else None,
+        report=await checks.report(pool, agent_id, latest["version"], latest["manifest"]),
         grants=grants,
         permissions=permissions(
             request.app.state.engine, agent_id, live_sources, standing, row["manifest"]
@@ -293,6 +294,29 @@ async def agent(request: Request, user: Viewer, agent_id: str) -> Response:
         },
         chat_url=get_settings().mattermost_public_url,
         skills=skills_of(row["manifest"]),
+    )
+
+
+@router.get("/agents/{agent_id}/versions/{version}/checks")
+async def check_results(request: Request, user: Viewer, agent_id: str, version: int) -> Response:
+    """Polled while a version's checks are running. Shows what the agent did, to anyone who
+    may see the agent; what it said stays on the run page of the person who ran them."""
+    pool = pool_of(request)
+    row = await load_agent(pool, user, agent_id)
+    found = await one(
+        pool,
+        "SELECT manifest FROM agent_versions WHERE agent_id = %s AND version = %s",
+        agent_id,
+        version,
+    )
+    report = await checks.report(pool, agent_id, version, found["manifest"])
+    return templates.TemplateResponse(
+        request,
+        "_checks.html",
+        {"agent": row, "report": report, "can_run": access.can_edit_agent(user, row)},
+        # Once the last check has finished, the page reloads: the outcome decides whether the
+        # version can be approved, which is shown elsewhere on it.
+        headers=None if report.running else {"HX-Refresh": "true"},
     )
 
 

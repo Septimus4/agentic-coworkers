@@ -17,7 +17,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from psycopg.types.json import Jsonb
 
-from coworkers import approvals, telemetry
+from coworkers import approvals, checks, telemetry
 from coworkers.config import get_settings
 from coworkers.console import access
 from coworkers.console.access import User
@@ -229,6 +229,7 @@ async def create_agent(
         "channels": [],
         "instructions": chosen["instructions"],
         "skills": [{"id": slug(s["label"]), **s} for s in chosen.get("skills", [])],
+        "checks": chosen.get("checks", []),
     }
     async with pool.connection() as conn, conn.transaction():
         cur = await conn.execute(
@@ -287,6 +288,7 @@ async def edit_agent(request: Request, user: Viewer, agent_id: str) -> Response:
         agent=agent,
         manifest=latest["manifest"],
         skill_lines=as_lines(latest["manifest"]),
+        check_lines=checks.as_lines(latest["manifest"]),
         models=["default", *sorted(settings.model_aliases)],
         max_steps=settings.run_max_steps,
         choices=team.choices(latest["manifest"]),
@@ -312,6 +314,7 @@ async def create_version(
     instructions: Annotated[str, Form()],
     channels: Annotated[str, Form()] = "",
     skills: Annotated[str, Form()] = "",
+    tests: Annotated[str, Form()] = "",
     model: Annotated[str, Form()] = "default",
     max_steps: Annotated[int, Form()] = 12,
 ) -> Response:
@@ -346,6 +349,7 @@ async def create_version(
             "instructions": instructions.strip()[:8000],
             "channels": _lines(channels)[:20],
             "skills": parse_lines(skills),
+            "checks": checks.parse_lines(tests),
             "model": model if model in settings.model_aliases else "default",
             "limits": {"max_steps": max(1, min(max_steps, settings.run_max_steps))},
             "permissions": permissions,
@@ -391,6 +395,8 @@ async def approve_version(request: Request, user: Actor, agent_id: str, version:
             access.can_approve_version(user, agent, latest),
             "A version is approved by a second member of the agent's team, not its author.",
         )
+        report = await checks.report(pool, agent_id, version, latest["manifest"])
+        require(report.passed, "A version is published only when its checks have passed.")
         await conn.execute(
             "UPDATE agent_versions SET approved_by = %s, approved_at = now() "
             "WHERE agent_id = %s AND version = %s",
@@ -407,7 +413,11 @@ async def approve_version(request: Request, user: Actor, agent_id: str, version:
             "agent.published",
             principal=user.username,
             agent_id=agent_id,
-            detail={"version": version, "author": latest["created_by"]},
+            detail={
+                "version": version,
+                "author": latest["created_by"],
+                "checks_passed": len(report.results),
+            },
         )
     return back(request, f"/agents/{agent_id}", f"Version {version} is approved and live.")
 
@@ -444,7 +454,44 @@ async def set_status(
     return back(request, f"/agents/{agent_id}", notice)
 
 
-# --- Sandbox ------------------------------------------------------------------------------------
+# --- Checks and the sandbox -----------------------------------------------------------------------
+
+
+@router.post("/agents/{agent_id}/versions/{version}/checks")
+async def run_checks(request: Request, user: Actor, agent_id: str, version: int) -> Response:
+    """Run a version's checks, as the person who starts them. Nothing is changed by a check."""
+    pool = pool_of(request)
+    agent = await load_agent(pool, user, agent_id)
+    require(access.can_edit_agent(user, agent), "Only the agent's team can run its checks.")
+    found = await one(
+        pool,
+        "SELECT manifest FROM agent_versions WHERE agent_id = %s AND version = %s",
+        agent_id,
+        version,
+    )
+    manifest = found["manifest"]
+    # One set at a time: each check costs model calls, and a second click adds nothing.
+    if not (await checks.report(pool, agent_id, version, manifest)).running:
+        count = await checks.start(
+            pool, agent_id=agent_id, version=version, manifest=manifest, user=user.username
+        )
+        async with pool.connection() as conn, conn.transaction():
+            await audit.append(
+                conn,
+                "checks.started",
+                principal=user.username,
+                agent_id=agent_id,
+                detail={"version": version, "checks": count},
+            )
+    return templates.TemplateResponse(
+        request,
+        "_checks.html",
+        {
+            "agent": agent,
+            "report": await checks.report(pool, agent_id, version, manifest),
+            "can_run": True,
+        },
+    )
 
 
 @router.post("/agents/{agent_id}/sandbox")

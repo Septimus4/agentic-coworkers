@@ -70,7 +70,7 @@ td form { margin: 0; display: inline; }
 
 .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600;
   background: var(--idle-bg); color: var(--idle); white-space: nowrap; }
-.chip.allow, .chip.published, .chip.done, .chip.approved { background: var(--ok-bg); color: var(--ok); }
+.chip.allow, .chip.published, .chip.done, .chip.approved, .chip.passed { background: var(--ok-bg); color: var(--ok); }
 .chip.ask, .chip.waiting_approval, .chip.waiting_agent, .chip.pending, .chip.queued, .chip.running { background: var(--ask-bg); color: var(--ask); }
 .chip.deny, .chip.suspended, .chip.failed, .chip.denied { background: var(--no-bg); color: var(--no); }
 

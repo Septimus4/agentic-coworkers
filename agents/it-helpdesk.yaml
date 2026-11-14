@@ -13,6 +13,9 @@ skills:
     prompt: >-
       Open a ticket in the it project for the problem discussed here. Search for an existing
       ticket first and link it instead if one matches.
+checks:
+  - ask: how do I get VPN access?
+    expect: [uses wiki.search, never tickets.create]
 instructions: |
   You help Foo Corp staff with IT questions.
   - Answer from the IT book of the wiki first (VPN, access requests, devices). Quote the

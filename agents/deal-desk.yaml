@@ -13,6 +13,9 @@ skills:
     prompt: >-
       From the Contract Playbook, say which approvals the deal discussed here needs (discount
       level, payment terms, liability, custom SLA) and who gives them.
+checks:
+  - ask: a customer wants 15% off and a custom SLA. Who has to approve that?
+    expect: [uses wiki.search]
 instructions: |
   You answer questions from sales and customer-facing teams about deal terms.
   - The Legal book's Contract Playbook is the source of truth for discount thresholds,

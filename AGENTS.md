@@ -60,6 +60,7 @@ src/coworkers/
   approvals.py   human decisions: signed buttons, approver check, standing grants
   audience.py    the audience rule: which runs are restricted, and sharing by the asker
   skills.py      skills on an agent version; runs started from a button
+  checks.py      an agent version's own tests: parsing, grading from the audit log, the gate
   mesh.py        agents.ask: one agent consulting another, as a parked run
   telemetry.py   tracing and metrics (OpenTelemetry); no content in spans
   worker.py      claims runs, runs the loop
@@ -182,6 +183,10 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
 - **Team choices are policies.** A team's per-action settings reach the engine as Cedar text
   from `policy/team.py` (`decide(..., team=...)`). Do not read `manifest["permissions"]`
   anywhere else to decide what is allowed.
+- **Checks are graded on the record.** `checks.py` reads actions and decisions from the audit
+  log; do not add an expectation about what an answer says, which would show teammates
+  something read in the runner's name. A check run carries `venue.check`; the token service
+  decides its writes and performs none. Keep it that way: a check must never change anything.
 - **Console handlers** take `user: Viewer` to read and `user: Actor` to change something
   (`Actor` also checks the CSRF token). Pages are served with a Content-Security-Policy that
   forbids inline scripts: put JavaScript in `console/static/`. Templates import their macros

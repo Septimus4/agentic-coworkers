@@ -6,6 +6,9 @@ sponsor: aiko.sato
 model: default
 channels: [town-square]
 sources: []
+checks:
+  - ask: who has to approve a 15% discount for a customer?
+    expect: [uses agents.ask]
 instructions: |
   You are the front door for people who do not know which team to ask.
   - You have no sources of your own. Decide which team's agent the question belongs to and

@@ -12,7 +12,9 @@ same commit.
    team chooses within it, the model changes neither.
 3. An agent is a versioned, owned, tested artifact.
 
-One mechanism enforces rules 1 and 2: **no decision, no token; no token, no action.**
+One mechanism enforces rules 1 and 2: **no decision, no token; no token, no action.** Rule 3
+has a gate of its own: a version goes live only when [its checks pass](#checks-an-agents-own-tests)
+and a second member of its team approves it.
 
 ## Processes and what each one holds
 
@@ -372,8 +374,8 @@ see that a run happened, what it did and which policy allowed it, never what was
 stateDiagram-v2
   [*] --> draft: a team member creates it from a template
   draft --> draft: ask for sources · owners approve · try it in the sandbox
-  draft --> published: a second team member approves version 1
-  published --> published: new version, approved by a second member
+  draft --> published: its checks pass and a second team member approves version 1
+  published --> published: new version, checks pass, approved by a second member
   published --> suspended: kill switch (team or platform admin)
   suspended --> published: resume
   published --> retired
@@ -392,6 +394,79 @@ stateDiagram-v2
   action (`platform.floor.agent-not-active`), including for runs already in progress.
 - **"Waiting for you"** is one page with everything a person must decide: actions in their
   name, access requests for their team's sources, and teammates' versions to review.
+
+### Checks: an agent's own tests
+
+Rule 3 says an agent is a tested artifact. A second person reading a changed prompt cannot
+tell what the change does, so each version carries its own tests, written by its team, and
+they gate publishing ([decision 0015](decisions/0015-checks-on-the-record-as-a-publishing-gate.md)).
+
+A check is a question and what the record must show once the agent has dealt with it:
+
+```
+who owns billing? | uses code.owners; never tickets.create
+open a ticket for the checkout page returning 502 | asks tickets.create
+```
+
+| Expectation | Holds when |
+|---|---|
+| `uses <action>` | Policy allowed the action at least once |
+| `asks <action>` | The agent tried it and policy left it to a person |
+| `never <action>` | The agent did not try it at all |
+| `private` | What it read keeps the answer from the room (the [audience rule](#who-hears-the-answer)) |
+
+Anything else fails, so a typo cannot make a check pass. The three words follow rule 2's
+three outcomes on purpose: a check is a statement about decisions.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor A as ada.lopez (author)
+  participant C as Console
+  participant W as Worker and model
+  participant STS as Token service and policy
+  participant S as Source systems
+  actor D as diego.okafor (reviewer)
+
+  A->>C: save version 5, with its checks
+  A->>C: run the checks
+  C->>W: one run per check, as ada, marked as a check
+  W->>STS: code.owners, a read
+  STS-->>W: allowed, with a token
+  W->>S: read, as ada
+  W->>STS: tickets.create, a write
+  STS-->>W: decided and recorded, not done
+  Note over STS,S: no token, no approval request, nothing changed
+  D->>C: open the agent page
+  C->>C: grade each check from the audit log
+  C-->>D: what it did, passed or failed, never what it said
+  D->>C: approve version 5
+  C->>C: refuse unless every check passed
+```
+
+- **A check runs against the real systems, as the person who starts it**, with that person's
+  access and the agent's grants. There are no fixtures to build or to keep in step.
+- **A check changes nothing.** The token service decides every write as it would in a normal
+  run and records the decision, then stops: no token, no approval card. Standing approvals do
+  not apply, so the result does not depend on what the runner allowed in advance.
+- **A check is graded on what the agent did, never on what it said.** Actions and decisions
+  are what an agent's team may see of any run; what was said was read with the runner's
+  permissions and stays on that person's run page. A result that depended on the answer's
+  text would tell teammates something about content they may not be able to open.
+- **Nobody reports a result.** [`checks.report`](../src/coworkers/checks.py) computes it from
+  the audit log each time a page is shown or a version is approved. The latest run of each
+  check counts, whoever on the team started it.
+- **The gate.** A version that has checks is published only when all of them passed for that
+  version. A version without checks can still be published; its page and its review say that
+  nothing shows it does what its team expects. Templates and the seeded agents come with
+  checks. Seeded agents are published by `sync`, which stands in for a merge pipeline and does
+  not run them.
+
+Limits: a pass is one sample of a model that does not always answer the same way, against
+data that changes; nothing runs the checks again when the model behind a name changes; and
+checks say nothing about whether an answer is right. The runner reads the answers on their
+own run pages, and the [quality suite](../evals/README.md) judges answers for the seeded
+agents.
 
 ## Tracing and metrics
 
@@ -601,7 +676,8 @@ the tools of sources they hold a live grant for.
 | Team settings per agent: model, step limit, per-action choices as Cedar policies | Built, tested (policy, token service, console, worker) |
 | Sharing capacity: per-agent cap, per-person rate limit; surface replicas with failover | Built, tested; failover and two replicas verified live |
 | Configuration: masked secrets with no defaults, `SECRETS_DIR`, production checks, hardened containers | Built, tested; containers verified live |
-| Safety suite: 59 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
+| Checks per agent version: written by the team, run as a dry run against the real systems, graded from the audit log, a gate on publishing | Built, tested (`tests/test_checks.py`, `tests/test_console.py`); verified live with the stand-in and the real model, and by `scripts/smoke.py`. Not re-run on a schedule; answers are not judged |
+| Safety suite: 64 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
 | Quality suite against the real model, baseline, two-model comparison | Built; run on demand; results in [evals/](../evals/README.md) |
 | Load benchmark | Built; results in [BENCHMARK.md](BENCHMARK.md) |
 | Threat model, design write-up, demo script | Written: [THREAT_MODEL.md](THREAT_MODEL.md), [DESIGN.md](DESIGN.md), [DEMO.md](DEMO.md). The residual risks in the threat model are not mitigated |

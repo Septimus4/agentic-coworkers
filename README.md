@@ -8,6 +8,13 @@ acts only within limits set by policy.
 > **no decision, no token; no token, no action.** Everything else (console, approvals, mesh,
 > API, documentation site) sits on that one path.
 >
+> One thing to look at first: **an agent has to pass its own tests before it goes live.** Each
+> version carries its team's checks (`who owns billing? | uses code.owners`). They run against
+> the real systems as a team member, change nothing, and are graded from the audit log on what
+> the agent did, never on what it said. A reviewer approves observed behaviour, not a prompt
+> diff. See [how it works](docs/ARCHITECTURE.md#checks-an-agents-own-tests) and
+> [step 8 of the demo](docs/DEMO.md#8-a-change-has-to-pass-the-agents-own-tests).
+>
 > Start with [docs/DESIGN.md](docs/DESIGN.md): the decisions, the trade-offs, what would change
 > in production, and what is not built or not verified. What is built and how each part was verified is in the
 > [status table](docs/ARCHITECTURE.md#status).
@@ -29,7 +36,9 @@ flowchart LR
 2. Every action is allowed, needs a human, or is forbidden.
 3. An agent is a versioned, owned, tested artifact.
 
-Enforced by one mechanism: **no decision, no token; no token, no action.**
+Rules 1 and 2 are enforced by one mechanism: **no decision, no token; no token, no action.**
+Rule 3 by a gate: a version goes live only when its own checks pass and a second member of
+its team approves it.
 
 ## Documents
 
@@ -43,7 +52,7 @@ Enforced by one mechanism: **no decision, no token; no token, no action.**
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | What is built, with diagrams |
 | [docs/DEMO.md](docs/DEMO.md) | Fifteen minutes through the running system |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | What could go wrong, which control answers it, and the risks that remain |
-| [docs/SAFETY.md](docs/SAFETY.md) | 59 tested controls, generated from the test suite |
+| [docs/SAFETY.md](docs/SAFETY.md) | 64 tested controls, generated from the test suite |
 | [evals/](evals/README.md) | Quality suite against the real model, with results for two models |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Load benchmark of the run pipeline |
 | [docs/decisions/](docs/decisions/) | One short record per design decision, with the alternatives |
@@ -91,7 +100,8 @@ people and their teams; every seeded person has the password `Foo-User-2026!`.
 | `admin` / `Foo-Admin-2026!` | Platform admin. This account is also in every team channel, so it has every team's rights |
 
 A new agent created in the console gets its Mattermost bot by itself a few seconds after a
-second team member approves it.
+second team member approves it. On any agent's page, a member of its team can press **Run the
+checks**: the agent is asked its team's test questions, as that person, and nothing is changed.
 
 In `#town-square`, `@foo` is the front door: ask it anything and it consults the right team's
 agent for you. [docs/DEMO.md](docs/DEMO.md) walks through all of this in fifteen minutes.

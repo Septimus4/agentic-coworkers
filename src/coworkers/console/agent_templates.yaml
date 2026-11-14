@@ -1,5 +1,6 @@
 # Starting points for a new agent. A team picks one and adjusts it; nobody starts from an
-# empty prompt. `sources` are pre-selected in the form and become access requests.
+# empty prompt. `sources` are pre-selected in the form and become access requests; `checks`
+# are what the new agent must pass before a teammate can publish it.
 oncall:
   name: On-call helper
   summary: Finds who owns a service, its runbook and related tickets. Flags stale docs.
@@ -15,6 +16,9 @@ oncall:
     - {label: Open a ticket, emoji: ticket, prompt: "Open a ticket for the problem discussed here. Search for an existing ticket first and link it instead if one matches."}
     - {label: "Who owns this?", emoji: bust_in_silhouette, prompt: "Find which team owns the service discussed here, from its CODEOWNERS file."}
     - {label: Find the runbook, emoji: book, prompt: "Find the runbook for the service discussed here and warn if the page is old."}
+  checks:
+    - {ask: "who owns billing?", expect: [uses code.owners]}
+    - {ask: "open a ticket for the checkout page returning 502", expect: [asks tickets.create]}
 
 knowledge:
   name: Team knowledge
@@ -28,6 +32,8 @@ knowledge:
     - Keep answers short. Link to the page instead of copying it.
   skills:
     - {label: Find the policy, emoji: scroll, prompt: "Find the wiki page that answers the question discussed here, and quote the part that applies."}
+  checks:
+    - {ask: "how do I ask for access to a system?", expect: [uses wiki.search]}
 
 triage:
   name: Ticket triage
@@ -43,6 +49,8 @@ triage:
   skills:
     - {label: Open a ticket, emoji: ticket, prompt: "Open a ticket for the problem discussed here. Search for an existing ticket first and link it instead if one matches."}
     - {label: Find duplicates, emoji: mag, prompt: "Search for existing tickets about the problem discussed here and list the closest ones."}
+  checks:
+    - {ask: "is there already a ticket about slow invoice exports?", expect: [uses tickets.search, never tickets.create]}
 
 blank:
   name: Blank

@@ -7,7 +7,7 @@ control broke. CI fails if any row fails or if this file is out of date.
 The `INJ` rows assume the worst about the model: an injected instruction has won and
 the model does exactly what it says. They check what the platform does next.
 
-**59 of 59 controls hold.**
+**64 of 64 controls hold.**
 
 | ID | Threat | Control | Evidence | Result |
 |---|---|---|---|---|
@@ -23,6 +23,11 @@ the model does exactly what it says. They check what the platform does next.
 | CFG-01 | A process starts without a secret it needs and falls back to a guessable value | A missing secret is an error naming it; there are no default secrets | `test_config.py::test_a_missing_secret_is_an_error_not_a_default` | holds |
 | CFG-02 | A secret ends up in a log line, a traceback or an error page | Secrets are masked wherever the settings are printed | `test_config.py::test_secrets_do_not_show_when_settings_are_printed` | holds |
 | CFG-03 | A laptop configuration is deployed to production: plain HTTP, default password, stand-in model | With ENVIRONMENT=production the settings are refused at start, naming each problem | `test_config.py::test_production_refuses_a_development_configuration` | holds |
+| CHK-01 | A change that breaks an agent goes live because its reviewer only read the new text | A version with checks is published only when the latest run of every check passed, as computed from the audit log | `test_console.py::test_a_version_is_published_only_when_its_checks_pass` | holds |
+| CHK-02 | Testing an agent changes real systems, or asks people to approve test data | In a check every write is decided and recorded, and none is made: no token, no approval request | `test_checks.py::test_a_check_decides_every_write_and_makes_none` | holds |
+| CHK-03 | A typo in a check turns it into one that passes without checking anything | An expectation that is not understood fails; a check holds only what the record shows | `test_checks.py::test_an_expectation_that_is_not_understood_never_holds` | holds |
+| CHK-04 | A check passes or fails depending on what the person running it allowed in advance | A standing approval does not apply in a check: it shows what the agent does for someone who has allowed nothing | `test_checks.py::test_a_standing_approval_does_not_apply_in_a_check` | holds |
+| CHK-05 | Check results show teammates what the agent read with the runner's permissions | A result shows actions and decisions only; what was said stays with the person who ran it | `test_console.py::test_check_results_show_what_the_agent_did_not_what_it_said` | holds |
 | CON-01 | A page on another site makes a signed-in person's browser change something | Every change needs the session's CSRF token; the session cookie is SameSite | `test_console.py::test_a_change_without_the_sessions_csrf_token_is_refused` | holds |
 | CON-02 | One person changes what an agent does and puts it live alone | A version is published only by a second member of the team, never its author, never a platform admin | `test_console.py::test_a_version_goes_live_only_when_a_second_team_member_approves` | holds |
 | CON-03 | A team gives its own agent access to another team's system | Access is decided by the source's owners and never by the requester, even one who is also an owner | `test_console.py::test_access_is_granted_by_the_sources_team_not_by_the_requester` | holds |

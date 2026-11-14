@@ -1,0 +1,25 @@
+{% from "_macros.html" import chip %}
+<div id="checks" {% if report.running %}hx-get="/agents/{{ agent.id }}/versions/{{ report.version }}/checks" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  {% if report.results %}
+  <table>
+    <tr><th>Question</th><th>The record must show</th><th>What it did</th><th>Result</th></tr>
+    {% for r in report.results %}
+    <tr>
+      <td>{{ r.check.ask }}</td>
+      <td>{% for text, held in r.expectations %}<span class="chip mono {{ 'allow' if held else ('deny' if held is false else '') }}">{{ text }}</span> {% else %}<span class="hint">only that it answers</span>{% endfor %}</td>
+      <td class="small">{% if r.seen %}{% for action, effect in r.seen.decisions %}<span class="mono">{{ action }}</span> {{ chip(effect, effect|effect) }} {% else %}<span class="hint">no action</span>{% endfor %}{% if r.seen.private %}<span class="hint">· answered privately</span>{% endif %}{% endif %}</td>
+      <td>{{ chip(r.outcome) }}
+        {% if r.run_id %}<span class="hint">{{ r.by }}, {{ r.at|ago }} · <a href="/runs/{{ r.run_id }}">run</a></span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% if can_run %}
+  <p class="row" style="margin-top:10px">
+    <button class="primary" hx-post="/agents/{{ agent.id }}/versions/{{ report.version }}/checks" hx-target="#checks" hx-swap="outerHTML" {{ 'disabled' if report.running }}>{{ 'Running…' if report.running else 'Run the checks on version ' ~ report.version }}</button>
+    <span class="hint">They run as you, against the real systems. Nothing is changed: every write is decided and none is made.</span>
+  </p>
+  {% endif %}
+  {% else %}
+  <div class="empty">Version {{ report.version }} has no checks, so nothing shows that it does what its team expects.{% if can_run %} Add some under “Change”.{% endif %}</div>
+  {% endif %}
+</div>

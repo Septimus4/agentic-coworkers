@@ -32,15 +32,18 @@
   <span class="muted">Written by {{ pending.created_by }}, {{ pending.created_at|ago }}.
   {% if agent.published_version %}Version {{ agent.published_version }} stays live until then.{% else %}The agent is not live yet.{% endif %}</span>
   <div class="row" style="margin-top:10px">
-    {% if can.approve %}
+    {% if can.approve and report.passed %}
     <form method="post" action="/agents/{{ agent.id }}/versions/{{ pending.version }}/approve">{{ csrf() }}
       <button class="primary">Approve and publish version {{ pending.version }}</button></form>
+    {% elif can.approve %}
+    <span class="hint">It can be published once its checks have passed. <a href="#checks">Run them below.</a></span>
     {% elif pending.created_by == user.username %}
     <span class="hint">You wrote it, so another member of {{ agent.home_channel }} has to approve it.</span>
     {% else %}
     <span class="hint">Only members of {{ agent.home_channel }} can approve it.</span>
     {% endif %}
   </div>
+  <p class="small" style="margin:10px 0 0">{% if report.results %}Checks: {{ report.count('passed') }} of {{ report.results|length }} passed.{% else %}This version has no checks.{% endif %}</p>
   <details style="margin-top:10px"><summary>Instructions in version {{ pending.version }}</summary><pre>{{ pending.manifest.instructions }}</pre></details>
 </div>
 {% endif %}
@@ -116,6 +119,10 @@
   <button>Ask for access</button>
 </form>
 {% endif %}
+
+<h2>Checks</h2>
+<p class="lead small">Questions version {{ latest.version }} must handle, and what the record must show afterwards. A version with checks is published only when all of them pass.</p>
+{% with can_run = can.sandbox %}{% include "_checks.html" %}{% endwith %}
 
 {% if can.sandbox %}
 <h2>Try it</h2>

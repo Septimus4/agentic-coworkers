@@ -4,8 +4,8 @@ Posts as a seeded user, waits for the agent, clicks approval buttons through Mat
 own API, and checks the result in Redmine. It follows answers into direct messages where the
 audience rule sends them, shares one back, and starts a skill with an emoji. Then it signs in
 to the console through Keycloak as two people, checks that their roles apply and that
-suspending an agent silences it. Last, it asks the agent through the integration API with
-an access token.
+suspending an agent silences it. It asks the agent through the integration API with an
+access token, and last runs the agent's own checks from the console.
 Works with a real model or with the rule-based stand-in (``MODEL_DEFAULT=scripted``). Exits
 non-zero on the first failed expectation.
 """
@@ -298,6 +298,23 @@ def main() -> None:
     check(as_owner.get(f"/runs/{run['id']}").status_code == 404, "for nobody else to read")
     unsigned = httpx.get(f"{CONSOLE}/api/v1/agents", timeout=30)
     check(unsigned.status_code == 401, "and not without a token")
+
+    print("7. Checks: the agent's own tests, run by its team, changing nothing")
+    found = re.search(rf"/agents/{AGENT}/versions/\d+/checks", owner.get(f"/agents/{AGENT}").text)
+    check(found is not None, "the agent's page lists its checks")
+    assert found is not None
+    check(asker.post(found.group(0)).status_code == 403, f"{USER} cannot start them")
+    results = owner.post(found.group(0)).text
+    deadline = time.monotonic() + TIMEOUT
+    while "hx-get" in results and time.monotonic() < deadline:  # the page polls while they run
+        time.sleep(1)
+        results = owner.get(found.group(0)).text
+    check("chip passed" in results and "chip failed" not in results, "every check passed")
+    check(
+        "tickets.create" in results, "one of them drafted a ticket, which policy left to a person"
+    )
+    waiting = owner.get("/waiting").text
+    check("tickets.create" not in waiting, "and nobody was asked: a check changes nothing")
 
     print("\nsmoke test passed")
 

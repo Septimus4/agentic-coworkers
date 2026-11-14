@@ -135,6 +135,24 @@ On the agent's page, **Change** opens:
   limits always win: for example, creating a ticket always needs the approval of the person
   it is created for, and nothing can be deleted.
 
+- **Checks.** Your agent's own tests, one per line: a question, then what must be true of
+  what the agent did.
+
+  ```
+  who owns billing? | uses code.owners; never tickets.create
+  open a ticket for the checkout page returning 502 | asks tickets.create
+  ```
+
+  | You write | It passes when |
+  |---|---|
+  | `uses code.owners` | The agent used that action |
+  | `asks tickets.create` | The agent wanted to do it, and a person would have been asked |
+  | `never tickets.create` | The agent did not try it |
+  | `private` | The answer would go to the asker alone, because of what it read |
+
+  Checks are about what the agent does, not the words of its answer. Templates come with a
+  few; change them to fit your team. At most eight.
+
 Saving creates a new version. Old versions are kept.
 
 ### 3. Get access to sources
@@ -149,10 +167,21 @@ page shows what is granted and until when.
 **Try it** on the agent's page is a sandbox: anyone on your team can ask the draft a question.
 It answers there and nowhere else, works as you, and still asks before any change.
 
-### 5. Have it approved
+### 5. Run its checks
 
-A **second member of your team** approves the version; the person who wrote it cannot. A few
-seconds later the bot exists in Mattermost and has joined its channels.
+**Run the checks** on the agent's page asks the agent each question, as you. Reads are real;
+nothing is created or changed, and nobody is asked to approve anything. The table shows, per
+check, what the agent did and whether it passed. You can open your own runs to read the
+answers; your teammates see the results, not the answers.
+
+If a check fails, change the instructions (or the check) and run them again on the new
+version. Anyone on the team can run them, and the latest run counts.
+
+### 6. Have it approved
+
+A **second member of your team** approves the version; the person who wrote it cannot. If the
+version has checks, the button appears only once all of them have passed. A few seconds later
+the bot exists in Mattermost and has joined its channels.
 
 Every later change follows the same path: a new version, approved by someone other than its
 author, replaces the live one.
@@ -213,6 +242,9 @@ thread it is asked in.
 
 **Who sees what I asked?** You. The agent's team and auditors see that you asked and what the
 agent did, not the words.
+
+**I cannot approve my teammate's version.** Its checks have not all passed yet. Run them on
+the agent's page; if one fails, the table shows what the agent did instead.
 
 **The answer was wrong.** Tell the agent's team in their channel (the directory shows which
 team owns it). If the source itself is out of date, tell that system's owners: the agent

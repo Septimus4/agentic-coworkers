@@ -33,9 +33,10 @@ Three rules, in words a non-engineer can check:
 2. **Every action is allowed, needs a human, or is forbidden.** The platform sets limits no
    team can lift; a team chooses within them; the model changes neither.
 3. **An agent is a versioned, owned, tested artifact.** It has an owning team, immutable
-   versions, a second person's approval before it goes live, and a kill switch.
+   versions, its own checks that must pass, a second person's approval before it goes live,
+   and a kill switch.
 
-One mechanism enforces them: **no decision, no token; no token, no action.** The process that
+One mechanism enforces the first two: **no decision, no token; no token, no action.** The process that
 runs the model holds no credential for chat or for any source system. For each action it asks
 the token service, which decides by policy from the platform's own records and, if the answer
 is yes, issues a token for that one action, with those exact arguments, in that person's name,
@@ -49,10 +50,11 @@ model obeys the injected instruction completely, and the platform still holds.
 | Concern | What is built | How it is verified | What is missing |
 |---|---|---|---|
 | Any team can set one up | Console: pick a template, adjust, request access to sources, try it in a sandbox, a second team member approves, the bot appears in Mattermost by itself. No prompt writing needed | Console tests; done by hand as three people; the smoke test | Adding a new source from the console; drafting an agent from a description |
+| Hundreds of teams changing agents, with no central review | Each version carries its team's checks: a question and what the record must show (`uses`, `asks`, `never` an action). They run against the real systems as a team member and change nothing; a version is published only when they pass | Five safety controls; run live with the stand-in and the real model; the smoke test | Checks do not judge answers; they are not re-run on a schedule or when a model changes |
 | Documentation for each audience | A user guide by role, an integration API page with its OpenAPI reference, developer and operations guides, as a site served with the console at `/help` | Site build fails on broken links; smoke test fetches it | No search; no versioning |
 | Easy to use | Mention or direct message; skills as buttons; an emoji on any message runs a skill on it; follow-up buttons; approvals as cards with the exact payload | Smoke test through the real Mattermost | Forms for skill parameters, a slash command, streaming |
 | Authentication | People: OpenID Connect with PKCE against the IdP (Keycloak stands in) for the console; Mattermost's own identity in chat. Agents: a registered identity with an owner, and a bot account | Smoke test signs in through Keycloak as two people | Services still share one static secret |
-| Authorization | Cedar policies with three outcomes; a token per action; access to a source granted by the source's owners, with an end date; console rules as tested functions | Property tests on the policies; token and token-service tests; 59 controls in [SAFETY.md](SAFETY.md) | Policy replay against past decisions; access review reminders |
+| Authorization | Cedar policies with three outcomes; a token per action; access to a source granted by the source's owners, with an end date; console rules as tested functions | Property tests on the policies; token and token-service tests; 64 controls in [SAFETY.md](SAFETY.md) | Policy replay against past decisions; access review reminders |
 | Audit | Append-only log, each event committing to the previous one; who asked, which agent and version, which action, which policies decided, the outcome. No content. A console page that verifies the chain | Tamper test | Export; anchoring the chain outside the database |
 | Observability | One OpenTelemetry trace per request across all processes, GenAI conventions, no content in spans; metrics for runs, durations, queue wait, decisions, tokens; every run page links to its trace | Test with an in-memory exporter; checked in Tempo and Prometheus | A dashboard, alerts, logs tied to traces |
 | Scaling | Stateless processes around Postgres as the queue; a waiting run holds no worker; workers scale out; the surface runs as replicas with failover; a per-agent cap and a per-person rate limit share capacity between teams | [BENCHMARK.md](BENCHMARK.md): linear from 1 to 16 slots; about 59 runs per second with model time removed. Failover verified live | An autoscaler; token budgets per team; bots are not rebalanced between replicas |
@@ -62,7 +64,7 @@ model obeys the injected instruction completely, and the platform still holds.
 | Tooling and integration | Each source is a manifest plus an MCP server that verifies the token. Three are built: wiki, tickets, code. Other programs ask agents through a small API with an OpenAPI description, as a signed-in person | Connector tests against Foo's seeded systems and the API through a real sign-in, in CI | The platform as an MCP server for IDE assistants; event triggers; schedules |
 | Mesh of team agents | One agent can consult another: for the same person, read-only, at most two levels, four times per request; a front-door agent that finds the right team's agent | Mesh tests; verified live, one trace across both agents | Directory search beyond 25 agents; a token budget per chain |
 | CI/CD | GitHub Actions: format, lint, types, tests, the safety gate; a second job builds the images, starts Foo's systems from the seed, and runs the connector tests and the end-to-end test | Green on a clean clone, about five minutes | No delivery: images are not published, scanned or deployed |
-| Evaluations and benchmarks | Safety suite as a hard gate; a quality suite of 16 questions against the real model with a baseline; a load benchmark | Reports in the repo | The quality suite is too easy: both models tried scored 16 of 16 |
+| Evaluations and benchmarks | Safety suite as a hard gate; per-agent checks as a gate on publishing; a quality suite of 16 questions against the real model with a baseline; a load benchmark | Reports in the repo | The quality suite is too easy: both models tried scored 16 of 16 |
 
 ## Decisions, and what each one costs
 
@@ -81,6 +83,7 @@ Each has a short record in [decisions/](decisions/) with the alternatives.
 | [Drafts act only in the sandbox](decisions/0009-drafts-act-only-in-the-sandbox.md) | A team can test before the second person approves, without colleagues being the test | "Active" now depends on where a run started |
 | [A strict audience rule](decisions/0010-strict-audience-rule.md) | Nothing to keep in step, and never wrong in the unsafe direction | Most engineering answers arrive privately, one click from public |
 | [The mesh as runs for the same person](decisions/0011-mesh-as-runs-for-the-same-person.md) | Consulting another agent adds no access and no ability to act | Latency per hop; the consulted agent cannot ask back |
+| [Checks on the record, as a gate on publishing](decisions/0015-checks-on-the-record-as-a-publishing-gate.md) | A reviewer approves behaviour that was observed, not a text diff; grading on actions and decisions shows teammates nothing that was read in the runner's name | Checks cannot say whether an answer is right; each run costs model calls; a pass is one sample |
 
 ## Trade-offs taken to fit the time
 
@@ -135,7 +138,10 @@ These are shortcuts, not design positions. Each is small to change.
 - Policy changes replayed against recorded decisions before they are published.
 - Access reviews: expiring grants go back to the source's owners; leavers lose sponsorship of
   agents automatically.
-- A harder quality suite per agent, written by its team, as a gate on publishing a version.
+- The per-agent checks run again on a schedule and whenever the model behind a name changes,
+  with several samples each; checks that a source's owners require of every agent using their
+  source; and a judged quality suite per agent on top, since checks say what an agent did and
+  not whether its answer was right.
 - Mark thread context from other people as untrusted, as results from sources already are.
 
 ## What is not built
@@ -150,7 +156,8 @@ deployment. The residual risks are listed in [THREAT_MODEL.md](THREAT_MODEL.md).
 **Not verified.** The final review read the token service, the action gateway, the loop, the
 queue, the worker, delivery and the console's change handlers. It did not read the
 connectors, the mesh, skills, the provisioner or the console's pages in full. Test coverage
-was not measured. The quality suite (16 of 16 on two models) was run before the last changes to
+was not measured. The checks feature was added after that review and was not part of it. The
+quality suite (16 of 16 on two models) was run before the last changes to
 policy and prompt wording, and not again. The load benchmark was re-run and is unchanged.
 
 ## What I would do differently if I started again
@@ -183,6 +190,9 @@ policy and prompt wording, and not again. The load benchmark was re-run and is u
   sign-in and the console, the audience rule, skills, the mesh, the API, the evaluations)
   builds on it without changing it, which is the argument for building the security path
   first: stopping at any point would have left something that could be submitted.
+- **One addition came after that day.** The per-agent checks
+  ([decision 0015](decisions/0015-checks-on-the-record-as-a-publishing-gate.md)) were built
+  by the AI assistant working unattended overnight into 15 November, from a one-line brief.
 - **What the speed cost.** I directed and checked the work but did not read every line. The
   review at the end found six real defects, one of them a security bug; the areas it did not
   cover are listed below.

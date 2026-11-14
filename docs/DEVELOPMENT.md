@@ -144,7 +144,10 @@ Policies are Cedar files in `policies/`. `forbid` always wins over `permit`.
 - A seeded agent is a manifest in `agents/` (see `agents/eng-oncall.yaml`), loaded by `sync`.
 - People create agents in the console from the templates in
   `console/agent_templates.yaml`. A template is a name, a summary, pre-selected sources,
-  instructions and skills.
+  instructions, skills and checks.
+- Give both `checks`: a question and what the record must show (`uses`, `asks` or `never` an
+  action, or `private`). They gate publishing in the console; see `checks.py`. To add a kind
+  of expectation, add a case to `checks.holds`, and keep it about the record, not the answer.
 
 ### Add a model provider
 

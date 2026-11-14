@@ -169,6 +169,7 @@ the next action.
 | Runs fail at once | Model endpoint unreachable or key missing | `scripts/compose.sh logs worker` |
 | Worker logs connection errors to the model | Containers have no outbound route | `sysctl net.ipv4.ip_forward` must be `1` on the host |
 | Every action is refused | Token service cannot read its records, or a connector's grant ended | The run page lists the policy that refused |
+| A version cannot be approved | Its checks have not all passed for that version | The **Checks** table on the agent's page shows what the agent did per check |
 | A new agent has no bot | `provisioner` down, or the name belongs to a person | The agent's page shows the error |
 | Console sign-in loops or fails | Keycloak still starting, or realm not imported | `scripts/compose.sh logs keycloak` |
 | Redmine unhealthy on first start | It restarts once during the seed restore | Run the `up` command again |

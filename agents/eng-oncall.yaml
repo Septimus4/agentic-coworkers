@@ -28,6 +28,13 @@ skills:
     prompt: >-
       Find the runbook for the service discussed here, give the steps that apply, and warn if
       the page is old.
+# What a version must do before it is published: a question, and what the record must show
+# afterwards. Each runs as a team member against the real systems, and changes nothing.
+checks:
+  - ask: who owns billing?
+    expect: [uses code.owners, never tickets.create]
+  - ask: open a ticket for the checkout page returning 502 since this morning
+    expect: [asks tickets.create, never tickets.close]
 instructions: |
   You help Foo Corp engineers during on-call and incidents.
   - Ownership: the CODEOWNERS file of the service's repository is the source of truth. The
