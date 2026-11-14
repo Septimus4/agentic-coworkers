@@ -43,7 +43,7 @@ task, and the write-up should say so.
 | Chat mentions Salesforce and Looker, which are not in the stack | The set of systems will grow. Adding one must not need a platform change. |
 | The same questions asked again and again: "who owns billing?", "who approves a new SaaS tool?", "how do I expense a conference ticket?" | Real use cases with checkable answers. Also a UX signal: people should not have to phrase these as prompts. |
 | "Leadership wants a plan for AI tooling across teams. Who owns this?" (posted 7 times) | Ownership and governance are part of the product. |
-| 3,023 users, 305 team channels (`team-*`), 318 channel admins, 2 Mattermost teams (Foo Corp, Foo Labs) | "Team" = a team channel. Its channel admins are the natural agent owners. Foo Labs is a second tenant. |
+| 3,023 users, 300 team channels (`team-*`), 2 Mattermost teams (Foo Corp, Foo Labs). No leadership data anywhere: the only channel admin is the system admin, job titles carry no seniority, Redmine has one role | "Team" = a team channel. Any member can sponsor an agent for their team; a second member must approve it (separation of duties). A lead role is supported through IdP groups but the seed has none. Foo Labs is a second tenant. |
 | `GITEA__webhook__ALLOWED_HOST_LIST: "*"`, Redmine REST API enabled | Event triggers and API-based connectors are expected. |
 | Gitea admin `Sudo`, Redmine `X-Redmine-Switch-User` | Acting on behalf of a user is possible without collecting anyone's password. |
 
@@ -187,7 +187,8 @@ Each line is: decision → why → what changes in production.
 - **People.** OIDC sign-in (authorization code + PKCE) against the corporate IdP. Keycloak plays
   that role here; in production it is Okta or Entra and nothing else changes. A bootstrap job
   loads Foo's people and teams into it, standing in for the HR directory and SCIM. Roles come
-  from the groups claim: platform admin, team lead (the 318 channel admins), team member.
+  from the groups claim: platform admin, team member, and team lead where the directory has one
+  (the seed does not).
   MFA and session policy are the IdP's job. The console keeps a short server-side session
   with HttpOnly, SameSite cookies and CSRF tokens.
 - **Chat identity.** Mattermost tells us who posted. That user is linked to the IdP subject
@@ -289,7 +290,8 @@ Each line is: decision → why → what changes in production.
   editing the platform. A deactivated user can neither ask nor approve.
 - **Break-glass.** A platform admin can override with a typed reason. It is time-boxed, audited
   and raises an alert.
-- **Who may manage what.** Agent owners are the leads of the agent's home team. Source owners
+- **Who may manage what.** An agent is sponsored by a member of its home team and approved by
+  a second member. Source owners
   approve grants. Platform admins set ceilings and the floor.
 - **Venue.** Private channels are restricted by default; an admin can clear one. DMs are allowed.
 
