@@ -1,0 +1,49 @@
+[project]
+name = "coworkers"
+version = "0.1.0"
+description = "Agentic coworkers platform for Foo Corp (take-home)"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "websockets>=13",
+    "psycopg[binary,pool]>=3.2",
+    "pydantic-settings>=2.4",
+    "pyyaml>=6",
+    "jinja2>=3.1",
+    "cedarpy>=4.8,<5",
+    "joserfc>=1.0,<2",
+    "authlib>=1.3,<2",
+    "mcp>=2.3,<3",
+    "openai>=3,<4",
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp>=1.27",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "hypothesis>=6.100", "ruff>=0.6", "pyright>=1.1.380"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/coworkers"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "S"]
+ignore = ["S101"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.13"
