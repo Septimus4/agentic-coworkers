@@ -69,7 +69,8 @@ docker compose -p takehome up -d --wait   # Foo's stack
 uv run python -m coworkers.bootstrap      # once per fresh stack; writes deploy/.secrets/*.env
 scripts/compose.sh up -d --wait api tickets code wiki-connector surface worker
 scripts/compose.sh logs -f worker         # scripts/compose.sh = compose with the platform overlay
-docker build --network=host -t coworkers:dev .   # rebuild after code changes
+scripts/compose.sh build api              # rebuild the image after code changes
+uv run python scripts/smoke.py            # end-to-end check through Mattermost
 
 # Or on the host, for quick iteration
 scripts/dev-up.sh ; scripts/dev-down.sh   # logs in .run/
@@ -99,11 +100,11 @@ All four checks (format, lint, types, tests) must pass before a commit. CI runs 
 - Database tests need the platform Postgres (`platform-db`, port 5433) and run in their own
   database, `coworkers_test`, which they truncate. They skip if Postgres is down.
 - `tests/test_connectors.py` runs against the live Foo stack with real tokens and skips when
-  the stack or `deploy/.secrets/connectors.env` is missing. It does not run in CI yet.
+  the stack or the connector secrets under `deploy/.secrets/` are missing. Not in CI yet.
+- `uv run python scripts/smoke.py` is the end-to-end check through the real Mattermost: a
+  question, an approval card, a wrong-user click, the approval, and the ticket in Redmine.
+  Run it after any change to the surface, worker, approvals, token service or connectors.
 - Model tests never call a provider. Use `ScriptedModel`; do not add tests that need an API key.
-- Hand-verified end to end with the real model: `@eng-oncall who owns billing?` in `#eng-all`
-  as `lee.kowalski`. With the stand-in model in containers: a ticket request in `#incidents`,
-  approval by button, ticket created in Redmine as the asker.
 - `MODEL_DEFAULT=scripted` selects `rule_based` in `model/scripted.py`: use it for end-to-end
   checks that must not depend on a provider.
 
@@ -125,10 +126,9 @@ All four checks (format, lint, types, tests) must pass before a commit. CI runs 
 - **Leadership data does not exist in the seed.** The only channel admin is the system admin.
   Do not derive owners from channel admins.
 - **Ports 8080 and 8081 are taken on the main dev machine.** Keycloak is published on 8180.
-- **The main dev machine has `net.ipv4.ip_forward = 0`**, so containers there cannot reach the
-  internet: image builds need `--network=host` and the containerised worker cannot call a real
-  model. Use `MODEL_DEFAULT=scripted` for container runs, or `scripts/dev-up.sh` for real-model
-  runs, until the user enables forwarding. Do not change host network settings yourself.
+- **Containers need outbound internet for the model.** If the worker logs connection errors,
+  check `sysctl net.ipv4.ip_forward` (Docker needs `1`) and tell the user; do not change host
+  network settings yourself. `MODEL_DEFAULT=scripted` runs without a provider meanwhile.
 - **Secrets are one file per process** under `deploy/.secrets/`. When a process needs a new
   secret, add it to that process's file in `bootstrap.py` and its `env_file` in the compose
   overlay. Never give the worker `surface.env`, `actions.env` or a connector's file.

@@ -245,9 +245,9 @@ the tools of sources they hold a live grant for.
 | Postgres queue with leases, suspend and resume | Built, tested |
 | Connectors: code, tickets, wiki | Built, tested against the live stack |
 | Agent loop, action gateway, idempotent writes | Built, tested |
-| Mattermost surface: mention, DM, restricted-channel refusal | Built, verified by hand |
-| Worker | Built, verified by hand |
-| Approval cards with signed buttons, standing grants | Built, tested; verified end to end in containers with the stand-in model (ticket created in Redmine as the asker) |
+| Mattermost surface: mention, DM, restricted-channel refusal | Built; mention path covered by `scripts/smoke.py`, refusal verified by hand |
+| Worker | Built; covered by `scripts/smoke.py` |
+| Approval cards with signed buttons, standing grants | Built, tested; `scripts/smoke.py` passes in containers with the real model (ticket created in Redmine as the asker) |
 | Console, Keycloak sign-in | Not built: realm file is generated, Keycloak not yet started |
 | Reactions, skill buttons and forms, audience rule (DM fallback) | Not built |
 | Mesh (`ask_agent`, directory) | Not built |

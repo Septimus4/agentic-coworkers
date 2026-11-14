@@ -59,7 +59,8 @@ postmortem ticket and you will get an approval card.
 - **Containers need outbound internet** to reach the model. If the worker logs connection
   errors, check `sysctl net.ipv4.ip_forward` on the host; Docker needs it to be `1`. As a
   fallback, `scripts/dev-up.sh` runs the platform processes on the host instead.
-- **Checks:** `uv run ruff check . && uv run pyright && uv run pytest -q`
+- **Checks:** `uv run ruff check . && uv run pyright && uv run pytest -q`, and
+  `uv run python scripts/smoke.py` for the end-to-end path through Mattermost and Redmine.
 
 ---
 
