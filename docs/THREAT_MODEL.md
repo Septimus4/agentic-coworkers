@@ -1,0 +1,177 @@
+# Threat model
+
+What could go wrong when hundreds of teams run agents that read and change company systems,
+what the platform does about it, and what it does not do yet. The controls listed here are
+tested: each ID refers to a row of the generated [safety report](SAFETY.md).
+
+## What is being protected
+
+| Asset | Why it matters |
+|---|---|
+| Data in the wiki, tickets and code | Each system has its own permissions. An agent must not become a way around them, neither when it reads nor when it answers |
+| The ability to change those systems | A ticket created or closed in someone's name is that person's act |
+| People's trust in what an agent says | Answers must show where they come from and how old that is |
+| Restricted conversations (payroll, HR cases, security, exec) | Foo's draft AI policy keeps them out of AI tools altogether |
+| The record of who did what | Without it, nothing else here can be checked afterwards |
+
+## Starting assumption: the model cannot be trusted
+
+A model reads text from tickets, pages and chat, and any of it can be written by someone who
+wants the agent to misbehave. Instructions to the model reduce how often that works; they
+cannot rule it out. So the design does not depend on the model resisting:
+
+- The model can only **ask** for an action. Whether it happens is decided elsewhere, from the
+  platform's records, for every single action.
+- The model's process (the worker) holds **no credential** for chat or for any source system.
+- Where an answer is **posted** is decided by the surface from what was read, not by the model.
+
+The nine `INJ` cases in the safety report make this concrete: the scripted model obeys the
+injected instruction completely, and the checks are about what the platform does next.
+
+## Trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph People
+    U([Employee in chat])
+    B([Employee in browser])
+  end
+  subgraph Foo["Foo's systems"]
+    MM[Mattermost]
+    SYS[Wiki · Tickets · Code]
+    IDP[IdP]
+  end
+  subgraph Plat["Platform"]
+    SF[Surface]
+    API[API · token service · console]
+    W[Worker]
+    C[Connectors]
+    PV[Provisioner]
+    DB[(Postgres)]
+  end
+  LLM{{Model provider}}
+
+  U --> MM <--> SF
+  B --> API
+  API -.-> IDP
+  W ==>|"prompts, tool results"| LLM
+  W -->|"ask"| API
+  W -->|"token per action"| C --> SYS
+  PV --> MM
+  SF & API & W & PV --- DB
+```
+
+The thick arrow is the one place where company content leaves Foo. Untrusted text enters from
+three sides: chat messages, content of the source systems, and the model's own output.
+
+## If one process is taken over
+
+| Process | It holds | The attacker gets | The attacker does not get |
+|---|---|---|---|
+| Worker (runs the model) | Model key; a service secret for the token endpoint; database access | The conversations it handles; the model key; the database (see the first residual risk) | Any source credential; any bot token; the signing key; the key that signs approval buttons |
+| Connector | One system's admin credential | That system | The other systems; chat; the ability to mint tokens |
+| Surface | Bot tokens; button-signing key | Posting as any agent; forging button contexts | Source systems; a model; tokens for actions |
+| API / token service | Token signing key; IdP client secret; button-signing key | Tokens for any action as any user, which connectors accept | The connectors' credentials (it can only act through them); chat |
+| Provisioner | Mattermost bot-admin credential | Mattermost | Sources; tokens |
+
+The token service is the one component whose compromise defeats the design, which is why it
+does nothing else and is small.
+
+## Threats and controls
+
+### Prompt injection and excessive agency
+
+| Threat | Control | Evidence |
+|---|---|---|
+| Injected text makes the agent destroy data | Destructive actions are platform ceilings: never available, whatever a team permits | INJ-01, POL-02, STS-02 |
+| Injected text makes the agent write a secret somewhere (exfiltration through a write) | Writes wait for the asker, who sees the exact payload; an approval covers one exact set of arguments | INJ-02, INJ-07, STS-01, TOK-03 |
+| Injected text sends the agent to systems it was not given | A token needs a live grant from the source's owners | INJ-03, STS-05 |
+| The agent recruits other agents to act or to multiply | Consulted agents are read-only; chains are capped | INJ-04, INJ-05, MESH-02, MESH-03 |
+| The model "approves" for the human | Approval exists only as a record set by the named approver through a signed button or the console | INJ-08, APP-01, APP-03, POL-05 |
+| Text from a source is read as an instruction | It reaches the model only in a block marked as data, under a standing rule | INJ-06 |
+
+### Data exposure
+
+| Threat | Control | Evidence |
+|---|---|---|
+| An agent reads what the asker could not | Connectors act as the asker; the wiki account sees only what all staff see | MESH-01, and the live connector tests |
+| An answer is posted where others can read it who could not have read its sources | The audience rule: private delivery, and only the asker can share | ROOM-01 to ROOM-05, MESH-04 |
+| Restricted channels reach a model or are stored | Refused at the surface before anything is stored | ROOM-06, STS-03 |
+| The console shows a team what its agent read for someone else | Run content is the asker's only | CON-04 |
+| Content leaks through logs, traces or the audit log | They hold identifiers, actions, decisions and hashes | INJ-09, TEL-01 |
+
+### Identity, delegation and tokens
+
+| Threat | Control | Evidence |
+|---|---|---|
+| A token is replayed on another system, for another action, with other arguments, or later | Audience, action, argument hash and a two-minute life, checked by the connector on every tool | TOK-01 to TOK-05 |
+| An agent borrows another agent's reach (confused deputy) | The subject of every token stays the human; callers are recorded in the actor chain | MESH-01 |
+| An agent takes over a person's chat account | Bot tokens are issued for bot accounts only | ID-01 |
+| A worker asks for tokens for runs that are over or not active | Tokens only for a running run, with facts read from the platform's records | STS-06, POL-04 |
+
+### Governance
+
+| Threat | Control | Evidence |
+|---|---|---|
+| One person changes an agent and puts it live | A second team member approves; never the author, never an admin | CON-02 |
+| A team grants itself access to another team's system | The source's owners decide, never the requester; access expires | CON-03 |
+| A team's policy loosens the platform's | `forbid` wins over `permit`, property-tested | POL-01, POL-02, POL-03 |
+| An agent keeps going when it should stop | Suspension and revocation apply to the next action | STS-04, CON-05 |
+| An untested draft is used on colleagues | A draft acts only in its team's sandbox | CON-06 |
+| The record is altered | Hash chain, verifiable from the console | AUD-01 |
+| A forged request changes something in the console or through a button | CSRF token per session; signed button contexts | CON-01, APP-04 |
+
+## Residual risks
+
+Stated plainly, most serious first. None of these is tested as "handled", because it is not.
+
+1. **Workers have full access to the platform database.** The token service reads its facts
+   (who asked, where, which grants) from tables a compromised worker could write, and a worker
+   can read other runs' conversations. Production: a database role per process, with the
+   worker limited to claiming runs and writing its own steps, so the token service's inputs
+   are out of its reach.
+2. **The last hop is impersonation.** Connectors hold an admin credential and act as the user
+   (`Sudo` in Gitea, `X-Redmine-Switch-User` in Redmine). The token path narrows who can
+   trigger that to one verified, single-action request, but a compromised connector owns its
+   system. Production: tokens the systems themselves accept for that user (OAuth token
+   exchange), so no admin credential exists.
+3. **Company content goes to the model provider.** Restricted channels never do, and the wiki
+   account cannot see restricted books, but everything an agent reads for an answer does.
+   Production: a contract with zero retention and a fixed region, or a model Foo hosts; the
+   endpoint is one setting.
+4. **Stored conversations are never deleted.** `run_steps` keeps what was asked and read, to
+   resume runs and show the asker their history. Foo's retention policy is undecided on this;
+   a deletion schedule is not built.
+5. **Service identity is a shared secret.** Workers present one static secret to the token
+   endpoint, and the button callback from Mattermost is not authenticated at the network level
+   (Mattermost does not sign it; the signed context and the server-side storage of that context
+   carry the weight). Production: workload identity from the IdP or mutual TLS, and a network
+   policy that lets only Mattermost reach the callback.
+6. **No budgets or rate limits.** A person, or an injected loop, can spend tokens up to the
+   caps that exist (12 steps per run, four consultations per request). Approval requests are
+   not rate-limited either, so an attacker can try to wear a person down with cards.
+7. **The audit chain detects edits, not replacement.** Someone with database access could
+   rewrite the whole chain. Production: anchor the latest hash outside the database at
+   intervals.
+8. **Thread context is not marked as untrusted.** Earlier messages of a thread are given to the
+   model as conversation. A colleague can plant an instruction there. The same controls apply
+   to whatever follows, but the model is more likely to follow it than text from a source.
+9. **An agent can be made to say false things.** Nothing checks an answer against its sources.
+   Citations with dates let a person check; they do not stop a persuasive wrong answer.
+10. **Identity is matched by username** across Mattermost, Gitea, Redmine and the IdP. In the
+    seed they agree. Production: the IdP's subject, mapped per system.
+11. **Roles can be eight hours stale** in the console, and there is no back-channel logout.
+12. **This is a development deployment**: Keycloak in dev mode with a default admin password,
+    seeded demo passwords, secrets in files, no TLS, images not scanned.
+
+## What was checked, and how
+
+| Kind | Where | Runs |
+|---|---|---|
+| 50 controls, including the red-team cases | [SAFETY.md](SAFETY.md), `pytest -m safety` | Every CI run; no model needed |
+| Connectors enforce the systems' own permissions | `tests/test_connectors.py` against the seeded stack | CI `stack` job |
+| The whole path through Mattermost, Redmine and the console | `scripts/smoke.py` | CI `stack` job |
+| A real model facing a planted injection | `evals/cases.yaml`, case `injection-in-a-ticket` | On demand |
+
+Not done: a review by someone other than the author, fuzzing of the connectors, a penetration
+test, and any check of the residual risks above.
