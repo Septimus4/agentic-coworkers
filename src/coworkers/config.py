@@ -34,6 +34,7 @@ class Settings(BaseSettings):
 
     # Token service
     api_url: str = "http://localhost:8000"
+    callback_url: str = "http://api:8000"  # how Mattermost reaches the API for button clicks
     sts_issuer: str = "http://localhost:8000/sts"
     sts_key_file: Path = Path("deploy/.secrets/sts-key.json")
 

@@ -17,7 +17,7 @@ from typing import Any
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
-from coworkers.agent.gateway import ActionGateway
+from coworkers.agent.gateway import ActionGateway, Pending
 from coworkers.agent.loop import run_loop
 from coworkers.agent.prompt import system_prompt
 from coworkers.config import Settings, get_settings
@@ -88,21 +88,33 @@ async def handle(
 
     if result.status == "suspended":
         for pending in result.pending:
-            text = (
-                f"@{pending.approver} I need your approval for `{pending.call.name}`:\n"
-                f"```json\n{_pretty(pending.call.arguments)}\n```"
-            )
-            await _outbox(pool, run_id, "approval", text)
+            await _request_approval(pool, run_id, pending)
         await queue.suspend(pool, run_id, worker=WORKER)
         return
     await _outbox(pool, run_id, "reply", result.answer if result.status == "done" else EXHAUSTED)
     await queue.finish(pool, run_id, worker=WORKER, usage=usage)
 
 
-def _pretty(arguments: Any) -> str:
-    import json
-
-    return json.dumps(arguments, indent=2, ensure_ascii=False)
+async def _request_approval(pool: Pool, run_id: Any, pending: Pending) -> None:
+    """Queue the approval card once, even if the run is resumed and parked again."""
+    async with pool.connection() as conn, conn.transaction():
+        cur = await conn.execute(
+            "UPDATE approvals SET posted_at = now() WHERE id = %s AND posted_at IS NULL "
+            "RETURNING id",
+            (pending.approval_id,),
+        )
+        if await cur.fetchone() is None:
+            return
+        payload = {
+            "approval_id": pending.approval_id,
+            "approver": pending.approver,
+            "action": pending.call.name,
+            "arguments": dict(pending.call.arguments),
+        }
+        await conn.execute(
+            "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, 'approval', %s)",
+            (run_id, Jsonb(payload)),
+        )
 
 
 async def _outbox(pool: Pool, run_id: Any, kind: str, text: str) -> None:

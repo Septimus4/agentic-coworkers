@@ -15,6 +15,7 @@ from typing import Any
 import websockets
 from cryptography.fernet import Fernet
 
+from coworkers import approvals
 from coworkers.config import get_settings
 from coworkers.store import audit, queue
 from coworkers.store.db import Pool, apply_schema, open_pool
@@ -125,6 +126,53 @@ class Bot:
         ]
 
 
+BUTTONS = (
+    ("approve", "Approve", "good"),
+    ("approve_30d", f"Approve, and allow for {approvals.STANDING_DAYS} days", "default"),
+    ("decline", "Decline", "danger"),
+)
+
+
+def approval_card(venue: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """The exact action and arguments, with buttons only the surface could have signed."""
+    settings = get_settings()
+    arguments = payload["arguments"]
+    return {
+        "channel_id": venue["channel_id"],
+        "root_id": venue["root_id"],
+        "message": f"@{payload['approver']} I need your decision before I do this in your name.",
+        "props": {
+            "attachments": [
+                {
+                    "title": payload["action"],
+                    "fields": [
+                        {"title": key, "value": str(value), "short": len(str(value)) < 40}
+                        for key, value in arguments.items()
+                    ],
+                    "actions": [
+                        {
+                            "id": choice.replace("_", ""),
+                            "name": label,
+                            "style": style,
+                            "integration": {
+                                "url": f"{settings.callback_url}/mattermost/actions",
+                                "context": {
+                                    "approval_id": payload["approval_id"],
+                                    "choice": choice,
+                                    "sig": approvals.sign(
+                                        settings.action_secret, payload["approval_id"], choice
+                                    ),
+                                },
+                            },
+                        }
+                        for choice, label, style in BUTTONS
+                    ],
+                }
+            ]
+        },
+    }
+
+
 async def deliver(pool: Pool, bots: dict[str, Bot]) -> None:
     """Post what workers left in the outbox. Claimed with SKIP LOCKED so replicas can share."""
     while True:
@@ -141,9 +189,12 @@ async def deliver(pool: Pool, bots: dict[str, Bot]) -> None:
                     continue
                 venue = row["venue"]
                 try:
-                    await bot.mm.reply(
-                        venue["channel_id"], venue["root_id"], row["payload"]["text"]
-                    )
+                    if row["kind"] == "approval":
+                        await bot.mm.post("/posts", approval_card(venue, row["payload"]))
+                    else:
+                        await bot.mm.reply(
+                            venue["channel_id"], venue["root_id"], row["payload"]["text"]
+                        )
                 except Exception:
                     # One undeliverable message must not stop delivery of the others.
                     log.exception("outbox %s could not be delivered; dropping it", row["id"])

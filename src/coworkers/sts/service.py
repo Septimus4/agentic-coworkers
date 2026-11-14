@@ -114,12 +114,20 @@ class TokenService:
             if decision.effect is Effect.DENY:
                 return Denied(decision.reason)
             if decision.effect is Effect.ASK:
-                # Day 1: the asker confirms actions taken in their own name.
+                # The person in whose name the action is taken decides. If the same call comes
+                # back with other arguments, any earlier answer is void and they are asked anew.
                 approver = run["principal"]
                 cur = await conn.execute(
-                    "INSERT INTO approvals (run_id, call_id, action, arguments, args_sha256, "
-                    "approver) VALUES (%s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (run_id, call_id) DO UPDATE SET action = EXCLUDED.action "
+                    "INSERT INTO approvals AS a (run_id, call_id, action, arguments, "
+                    "args_sha256, approver) VALUES (%s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (run_id, call_id) DO UPDATE SET action = EXCLUDED.action, "
+                    "arguments = EXCLUDED.arguments, args_sha256 = EXCLUDED.args_sha256, "
+                    "decision = CASE WHEN a.args_sha256 = EXCLUDED.args_sha256 "
+                    "THEN a.decision END, "
+                    "decided_by = CASE WHEN a.args_sha256 = EXCLUDED.args_sha256 "
+                    "THEN a.decided_by END, "
+                    "posted_at = CASE WHEN a.args_sha256 = EXCLUDED.args_sha256 "
+                    "THEN a.posted_at END "
                     "RETURNING id",
                     (run_id, call_id, action, Jsonb(dict(arguments)), digest, approver),
                 )

@@ -12,6 +12,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
+from coworkers import approvals
 from coworkers.config import get_settings
 from coworkers.policy import PolicyEngine
 from coworkers.store.db import apply_schema, open_pool
@@ -27,6 +28,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await apply_schema(pool)
     issuer = TokenIssuer.from_file(settings.sts_key_file, settings.sts_issuer)
     app.state.issuer = issuer
+    app.state.pool = pool
     app.state.tokens = TokenService(pool, PolicyEngine.from_dir(settings.policy_dir), issuer)
     yield
     await pool.close()
@@ -36,7 +38,8 @@ app = FastAPI(title="Coworkers control plane", lifespan=lifespan)
 
 
 def service_caller(authorization: str = Header(default="")) -> None:
-    """Only platform services may ask for tokens. Day 2: IdP client credentials instead."""
+    """Only platform services may ask for tokens. A shared secret here; workload identity
+    from the IdP in production (see docs/THREAT_MODEL.md)."""
     expected = f"Bearer {get_settings().service_secret}"
     if not hmac.compare_digest(authorization.encode(), expected.encode()):
         raise HTTPException(401, "invalid service credential")
@@ -72,3 +75,30 @@ async def token(body: TokenRequest, request: Request) -> dict[str, Any]:
         else "denied"
     )
     return {"kind": kind, **asdict(grant)}
+
+
+@app.post("/mattermost/actions")
+async def mattermost_action(body: dict[str, Any], request: Request) -> dict[str, Any]:
+    """A click on an approval button, relayed by the Mattermost server.
+
+    Mattermost does not sign these requests, so the button's own signature proves the card
+    was posted by our surface, and ``user_name`` says who clicked.
+    """
+    context = body.get("context") or {}
+    approval_id, choice = str(context.get("approval_id", "")), str(context.get("choice", ""))
+    signature = str(context.get("sig", ""))
+    secret = get_settings().action_secret
+    if choice not in approvals.CHOICES or not approvals.verify(
+        secret, approval_id, choice, signature
+    ):
+        raise HTTPException(403, "invalid action")
+    outcome = await approvals.decide(
+        request.app.state.pool,
+        UUID(approval_id),
+        choice,
+        str(body.get("user_name", "")),  # type: ignore[arg-type]
+    )
+    if not outcome.accepted:
+        return {"ephemeral_text": outcome.message}
+    # Replace the card: the buttons go away and the decision stays on record in the thread.
+    return {"update": {"message": outcome.message, "props": {"attachments": []}}}

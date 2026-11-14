@@ -87,6 +87,15 @@ async def test_approval_covers_only_the_exact_arguments(pool: Pool, service: Tok
     assert isinstance(await service.request(run_id, "c1", "tickets.create", ARGS), Granted)
     swapped = await service.request(run_id, "c1", "tickets.create", {**ARGS, "project": "security"})
     assert isinstance(swapped, NeedsApproval)
+    # The earlier yes is void: the person is shown the new payload and decides again.
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT decision, posted_at, arguments->>'project' AS project FROM approvals "
+            "WHERE id = %s",
+            (swapped.approval_id,),
+        )
+        assert await cur.fetchone() == {"decision": None, "posted_at": None, "project": "security"}
+    assert isinstance(await service.request(run_id, "c1", "tickets.create", ARGS), NeedsApproval)
 
 
 async def test_forbidden_action_is_denied_even_if_approved(
