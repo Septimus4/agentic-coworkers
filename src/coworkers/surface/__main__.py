@@ -376,19 +376,22 @@ OUTBOX = (
     "ARRAY(SELECT DISTINCT split_part(x.action, '.', 1) FROM actions x WHERE x.run_id = r.id "
     " AND x.result->>'restricted' = 'true' ORDER BY 1) AS restricted_sources "
     "FROM outbox o JOIN runs r ON r.id = o.run_id WHERE o.delivered_at IS NULL "
-    "AND r.venue->>'surface' = 'mattermost' ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 10"
+    "AND (o.retry_at IS NULL OR o.retry_at < now()) "
+    # Only what this process can post: messages of a suspended agent wait, without holding
+    # up everyone else's.
+    "AND r.venue->>'surface' = 'mattermost' AND r.agent_id = ANY(%s) "
+    "ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 10"
 )
+RETRY_SECONDS = 15
+GIVE_UP_AFTER = "10 minutes"
 
 
 async def deliver_once(pool: Pool, bots: dict[str, Bot]) -> int:
     """Post what workers left in the outbox. Claimed with SKIP LOCKED so replicas can share."""
     async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(OUTBOX)
+        cur = await conn.execute(OUTBOX, (list(bots),))
         rows = await cur.fetchall()
         for row in rows:
-            bot = bots.get(row["agent_id"])
-            if bot is None:
-                continue
             try:
                 with telemetry.tracer.start_as_current_span(
                     f"mattermost.deliver {row['kind']}",
@@ -396,10 +399,18 @@ async def deliver_once(pool: Pool, bots: dict[str, Bot]) -> int:
                     kind=telemetry.trace.SpanKind.PRODUCER,
                     attributes={"coworkers.audience.restricted": row["restricted"]},
                 ):
-                    await bot.deliver(row)
+                    await bots[row["agent_id"]].deliver(row)
             except Exception:
-                # One undeliverable message must not stop delivery of the others.
-                log.exception("outbox %s could not be delivered; dropping it", row["id"])
+                # Chat may be down for a moment: try again later, and give up on a message
+                # nobody is waiting for any more. One failure never stops the others.
+                log.exception("outbox %s could not be delivered", row["id"])
+                await conn.execute(
+                    "UPDATE outbox SET retry_at = now() + make_interval(secs => %s), "  # noqa: S608
+                    f"delivered_at = CASE WHEN created_at < now() - interval '{GIVE_UP_AFTER}' "
+                    "THEN now() END WHERE id = %s",
+                    (RETRY_SECONDS, row["id"]),
+                )
+                continue
             await conn.execute("UPDATE outbox SET delivered_at = now() WHERE id = %s", (row["id"],))
     return len(rows)
 

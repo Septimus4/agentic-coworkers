@@ -448,3 +448,26 @@ async def test_a_button_click_needs_the_surfaces_signature(pool: Pool, bot: Bot)
             "Only @lee.kowalski" in (await click(share, user="sam.rivera")).json()["ephemeral_text"]
         )
         assert "Shared" in (await click(share)).json()["ephemeral_text"]
+
+
+async def test_a_message_that_cannot_be_posted_is_tried_again_not_dropped(
+    pool: Pool, bot: Bot
+) -> None:
+    """Chat is down for a moment. The answer waits; other agents' messages are not held up."""
+    await answered_run(pool, read=OPEN)
+
+    async def chat_is_down(row: Any) -> None:
+        raise ConnectionError("mattermost unreachable")
+
+    working = bot.deliver
+    bot.deliver = chat_is_down  # type: ignore[method-assign]
+    assert await deliver_once(pool, {"eng-oncall": bot}) == 1
+    assert await deliver_once(pool, {"eng-oncall": bot}) == 0  # not hammered: it waits its turn
+    assert await deliver_once(pool, {"someone-else": bot}) == 0  # and is nobody else's to post
+
+    bot.deliver = working  # type: ignore[method-assign]
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE outbox SET retry_at = now() - interval '1 second'")
+    assert await deliver_once(pool, {"eng-oncall": bot}) == 1
+    assert len(posted(bot)) == 1
+    assert await deliver_once(pool, {"eng-oncall": bot}) == 0

@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     delivered_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (id) WHERE delivered_at IS NULL;
+-- Set when a delivery failed: try again after this time.
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 
 -- Set when the approval card has been posted, so a resumed run does not post it twice.
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS posted_at timestamptz;
