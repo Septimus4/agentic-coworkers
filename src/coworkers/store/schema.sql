@@ -120,3 +120,14 @@ CREATE TABLE IF NOT EXISTS audit_events (
     prev_hash  text NOT NULL,
     hash       text NOT NULL
 );
+
+-- Messages for a surface to deliver. Workers write here and hold no chat credentials.
+CREATE TABLE IF NOT EXISTS outbox (
+    id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_id       uuid NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    kind         text NOT NULL CHECK (kind IN ('reply', 'approval', 'refusal')),
+    payload      jsonb NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    delivered_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (id) WHERE delivered_at IS NULL;
