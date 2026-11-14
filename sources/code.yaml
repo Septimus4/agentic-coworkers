@@ -1,0 +1,7 @@
+id: code
+owner: team-eng-developer-experience
+url: http://localhost:9102/mcp
+identity: as-user
+data_class: internal
+authority: 90          # CODEOWNERS and repo docs outrank the wiki on ownership and runbooks
+read_actions: [owners, read, search]
