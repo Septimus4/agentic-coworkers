@@ -1,0 +1,126 @@
+# Guidelines for coding agents
+
+Read this before changing anything. It applies to any AI coding assistant working in this
+repository, and it is a fair summary for a human contributor too.
+
+## What this is
+
+A platform that lets teams at Foo Corp run "agentic coworkers" in Mattermost. Start with
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (what exists, with diagrams), then
+[docs/PLAN.md](docs/PLAN.md) (the target and schedule) and [docs/decisions/](docs/decisions/)
+(why things are the way they are).
+
+## Invariants you must not break
+
+These are the point of the project. A change that weakens one is wrong even if tests pass.
+
+1. **Every action goes through the action gateway.** Nothing calls a connector or a source
+   system directly. No decision, no token; no token, no action.
+2. **The worker holds no chat or source credentials.** It replies through the `outbox` table
+   and reaches sources only with a per-action token. Do not import bot tokens, connector
+   secrets or the signing key into `worker.py` or `agent/`.
+3. **Restricted venues are refused before anything is stored or sent to a model.** The check
+   lives in the surface, ahead of `queue.enqueue`.
+4. **Platform `forbid` policies are ceilings.** Never add a `permit` that depends on bypassing
+   one, and never loosen a policy or a safe default to make a test pass.
+5. **Connectors verify the token for audience, action and argument hash on every tool**, then
+   act as the token's subject. A new tool starts with `connector.authorize(...)`.
+6. **Tool results are untrusted data.** Never turn text from a source system into instructions,
+   prompts or policy.
+7. **The audit log is append-only.** No updates, no deletes, no content: references and hashes.
+8. **Foo's files are not edited.** `docker-compose.yml`, `seed/`, `postgres-init/`, `wiki-init/`
+   stay as delivered. Configure Foo's systems through their admin APIs in `bootstrap.py`.
+
+If a task seems to require breaking one of these, stop and say so instead of working around it.
+
+## Layout
+
+```
+src/coworkers/
+  policy/        Cedar decision engine (allow / ask / deny)
+  sts/           delegation tokens, token service, HTTP client for workers
+  store/         schema.sql, run queue, audit log
+  model/         Model interface, chat-completions adapter, scripted model
+  agent/         loop, action gateway, system prompt
+  connectors/    MCP servers: tickets (Redmine), code (Gitea), wiki (BookStack)
+  surface/       Mattermost surface: intake, venue floor, outbox delivery
+  api/           control plane API (token endpoint; console will live here)
+  worker.py      claims runs, runs the loop
+  sync.py        loads manifests into the registry, provisions bots
+  bootstrap.py   one-off setup against the Foo stack
+policies/        *.cedar          sources/  *.yaml          agents/  *.yaml
+tests/           one file per module
+docs/            ARCHITECTURE.md, PLAN.md, decisions/
+deploy/          compose overlay; .secrets/ and keycloak/ are generated and git-ignored
+```
+
+## Commands
+
+```bash
+uv sync                                   # install
+uv run ruff format . && uv run ruff check .
+uv run pyright
+uv run pytest -q                          # all tests
+uv run pytest -q tests/test_policy.py     # one file
+
+# Run it
+docker compose -p takehome -f docker-compose.yml -f deploy/compose.platform.yml up -d --wait postgres mattermost gitea wiki redmine platform-db
+uv run python -m coworkers.bootstrap      # once per fresh stack
+scripts/dev-up.sh                         # API, connectors, sync, surface, worker; logs in .run/
+scripts/dev-down.sh
+```
+
+All four checks (format, lint, types, tests) must pass before a commit. CI runs the same.
+
+## How to work here
+
+- **Small, scoped commits in Conventional Commits form**: `feat(policy): …`, `fix(connectors): …`,
+  `docs: …`, `test: …`, `build: …`, `chore: …`. One concern per commit. Never a catch-all.
+- **Document as you go.** A change that alters behaviour, a process boundary, a table or a flow
+  updates `docs/ARCHITECTURE.md` in the same commit, including its status table. Diagrams are
+  Mermaid, in the Markdown, never images. A design choice with a real alternative gets a short
+  record in `docs/decisions/`.
+- **Tests come with the code.** Security properties get a test that would fail if the property
+  broke (see `tests/test_policy.py`, `tests/test_tokens.py`, `tests/test_token_service.py`).
+  Prefer property-based tests (Hypothesis) for invariants.
+- **Be honest in docs and messages.** State what is built, what is verified and how, and what
+  is not. Do not describe planned work as done.
+- **Keep it small.** No new dependency, process or table without a reason written down. Prefer
+  deleting code to adding options.
+- **Comments say why**, not what. Module docstrings state the module's job and its limits.
+
+## Testing notes
+
+- Database tests need the platform Postgres (`platform-db`, port 5433) and run in their own
+  database, `coworkers_test`, which they truncate. They skip if Postgres is down.
+- `tests/test_connectors.py` runs against the live Foo stack with real tokens and skips when
+  the stack or `deploy/.secrets/connectors.env` is missing. It does not run in CI yet.
+- Model tests never call a provider. Use `ScriptedModel`; do not add tests that need an API key.
+- Hand-verified end to end: `@eng-oncall who owns billing?` in `#eng-all` as `lee.kowalski`.
+
+## Things that will bite you
+
+- **`mcp` is version 2.x.** `FastMCP` is now `mcp.server.mcpserver.MCPServer`; type fields are
+  snake_case (`read_only_hint`, `is_error`, `input_schema`); the HTTP client takes an
+  `httpx2.AsyncClient`. Read the installed package before assuming an API.
+- **Model endpoint.** The adapter speaks chat completions. OpenAI `gpt-6*` models reject tools
+  there (they need the Responses API); `gpt-5.5` works.
+- **Tool names on the wire** cannot contain dots; the adapter maps `tickets.search` ↔
+  `tickets__search`. Action names elsewhere always use the dot.
+- **Cedar reports policies by position** (`policy0`, …). The engine maps them to `@id`
+  annotations; keep one `@id` per policy.
+- **BookStack** has no API for creating tokens and ordinary users cannot use its API. The wiki
+  connector uses one read-only service account whose token bootstrap inserts into the database.
+- **Gitea** has accounts for about half of Foo's people. `Sudo` for anyone else is a 404, which
+  means "no access", never "fall back to admin".
+- **Leadership data does not exist in the seed.** The only channel admin is the system admin.
+  Do not derive owners from channel admins.
+- **Ports 8080 and 8081 are taken on the main dev machine.** Keycloak is published on 8180.
+- **Secrets** live in `.env` and `deploy/.secrets/`, both git-ignored. Never print, log or
+  commit them. Never put real names of people or customers from outside this repo into it.
+
+## Asking before acting
+
+Ask the user before: pushing, force-pushing or rewriting history; deleting data volumes
+(`docker compose down -v`); adding a service to the stack; changing a decision recorded in
+`docs/decisions/`; spending on real model calls beyond a quick check.

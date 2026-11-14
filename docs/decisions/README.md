@@ -1,0 +1,15 @@
+# Decisions
+
+One short record per decision that shaped the design: the context, what was chosen, what it
+costs, and what would change in production. Add a record when a choice is made; do not rewrite
+old ones, supersede them.
+
+| # | Decision |
+|---|---|
+| [0001](0001-postgres-as-queue.md) | Postgres is the queue |
+| [0002](0002-cedar-three-sets.md) | Cedar policies, three outcomes from two questions |
+| [0003](0003-per-action-tokens.md) | One delegation token per action |
+| [0004](0004-live-sources-no-index.md) | Query source systems directly, no search index |
+| [0005](0005-openai-compatible-model-api.md) | OpenAI-compatible chat API behind our own interface |
+| [0006](0006-credential-free-worker.md) | Workers hold no chat or source credentials |
+| [0007](0007-own-agent-loop.md) | Our own agent loop instead of a framework |
