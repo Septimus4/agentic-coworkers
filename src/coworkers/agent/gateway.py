@@ -19,7 +19,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
 from psycopg.types.json import Jsonb
 
-from coworkers.mesh import Delegated
+from coworkers.mesh import Delegated, Found
 from coworkers.model import ToolCall
 from coworkers.store import audit
 from coworkers.store.db import Pool
@@ -130,6 +130,8 @@ class ActionGateway:
             return Pending(grant.approval_id, grant.approver, call)
         if isinstance(grant, Delegated):
             return Waiting(grant.agent, call)
+        if isinstance(grant, Found):  # the platform's own directory: nothing to call
+            return await self._record(run_id, call, grant.decision_id, grant.text, False)
         return await self._perform(run_id, call, grant)
 
     async def _recorded(self, run_id: UUID, call_id: str) -> Result | None:
@@ -175,7 +177,12 @@ class ActionGateway:
                     " The change may or may not have been made. Do not repeat it; tell the "
                     "user to check there first."
                 )
+        return await self._record(run_id, call, grant.decision_id, text, is_error)
 
+    async def _record(
+        self, run_id: UUID, call: ToolCall, decision_id: str, text: str, is_error: bool
+    ) -> Result:
+        """Keep the result in the run's ledger, with who may see it, and note it in the log."""
         restricted = is_restricted(text, is_error)
         result = {"text": text, "is_error": is_error, "restricted": restricted}
         async with self._pool.connection() as conn, conn.transaction():
@@ -183,14 +190,14 @@ class ActionGateway:
                 "INSERT INTO actions (run_id, call_id, action, decision_id, result) "
                 "VALUES (%s, %s, %s, %s, %s) "
                 "ON CONFLICT (run_id, call_id) DO UPDATE SET result = EXCLUDED.result",
-                (run_id, call.id, call.name, grant.decision_id, Jsonb(result)),
+                (run_id, call.id, call.name, decision_id, Jsonb(result)),
             )
             await audit.append(
                 conn,
                 "action.executed",
                 run_id=run_id,
                 detail={
-                    "decision_id": grant.decision_id,
+                    "decision_id": decision_id,
                     "action": call.name,
                     "args_sha256": args_hash(call.arguments),
                     "is_error": is_error,

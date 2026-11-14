@@ -13,6 +13,15 @@ person, under its own team's instructions and with its own team's sources. Two t
 Chains are short (depth 2), cannot loop, and one request may consult at most four times. The
 asking run waits in ``waiting_agent`` and holds no worker; the answer is written into its
 action ledger, exactly where a connector's result would be.
+
+With hundreds of agents the directory does not fit in a prompt, and should not. An agent is
+shown the few that fit the question best and finds the others with ``agents.find``, an
+action like any other. Matching is by words (Postgres full-text search): it finds "billing"
+and "discount", and is blind to synonyms.
+
+A consulted agent may answer with one question instead (``QUESTION: ...``) when it lacks a
+fact only the asker has. That ends its run: the asking agent answers by consulting it again,
+under the same cap of four, or puts the question to the person. Nothing waits half-done.
 """
 
 from __future__ import annotations
@@ -30,12 +39,29 @@ from psycopg.types.json import Jsonb
 
 from coworkers import telemetry
 from coworkers.audience import RESTRICTED_RUN
-from coworkers.policy import Effect, PolicyEngine, Request, team
+from coworkers.policy import Decision, Effect, PolicyEngine, Request, team
 from coworkers.store import audit
 from coworkers.store.db import Pool
 
 ASK = "agents.ask"
+FIND = "agents.find"
 MAX_DEPTH = 2
+SHOWN = 8  # agents described to a model at once; with more, the rest are found by search
+QUESTION = "QUESTION:"  # how a consulted agent's reply starts when it asks instead of answering
+
+# Live agents a run could consult, the best match for some words first. ``|`` between the
+# words: an agent that fits any of them is a candidate, and one that fits more ranks higher.
+_DIRECTORY = (
+    "SELECT a.id, a.home_channel, v.manifest->>'description' AS description, "
+    "count(*) OVER () AS total, ts_rank(to_tsvector('english', concat_ws(' ', a.id, "
+    "a.home_channel, v.manifest->>'display_name', v.manifest->>'description', "
+    "jsonb_path_query_array(v.manifest, '$.skills[*].label')::text)), q) AS rank "
+    "FROM agents a JOIN agent_versions v ON v.agent_id = a.id "
+    "AND v.version = a.published_version, "
+    "to_tsquery('english', replace(plainto_tsquery('english', %s)::text, '&', '|')) q "
+    "WHERE a.status = 'published' AND a.id <> %s AND NOT ('agent:' || a.id = ANY(%s)) "
+    "ORDER BY rank DESC, a.id LIMIT %s"
+)
 
 
 @dataclass(frozen=True)
@@ -44,6 +70,114 @@ class Delegated:
 
     run_id: str
     agent: str
+
+
+@dataclass(frozen=True)
+class Found:
+    """The directory was searched. There is nothing to call: this is the result."""
+
+    text: str
+    decision_id: str
+
+
+async def directory(
+    conn: AsyncConnection[DictRow], run: Mapping[str, Any], about: str, limit: int = SHOWN
+) -> tuple[list[DictRow], int]:
+    """The live agents this run could consult, best match for ``about`` first (then by
+    name), and how many there are in all. Never the agent itself or one that is waiting on
+    it: those could not be consulted anyway."""
+    cur = await conn.execute(
+        _DIRECTORY, (about[:2000], run["agent_id"], list(run["actor_chain"]), limit)
+    )
+    rows = await cur.fetchall()
+    return rows, (rows[0]["total"] if rows else 0)
+
+
+async def _decide(
+    conn: AsyncConnection[DictRow],
+    engine: PolicyEngine,
+    run: Mapping[str, Any],
+    action: str,
+    resource_id: str,
+    *,
+    active: bool,
+    call_id: str,
+    facts: Mapping[str, Any] | None = None,
+    detail: Mapping[str, Any] | None = None,
+) -> tuple[Decision, UUID]:
+    """Policy decides an action on the mesh, and the decision goes on the record."""
+    decision = engine.decide(
+        Request(
+            agent=run["agent_id"],
+            action=action,
+            resource_type="Agent",
+            resource_id=resource_id,
+            context={
+                "venue_restricted": bool(run["venue"].get("restricted", True)),
+                "data_class": "internal",
+                "agent_active": active,
+                "grant_active": True,  # the mesh is open; what the callee may read is its own
+                "delegated": bool(run["actor_chain"]),
+                "writes": False,
+                **(facts or {}),
+            },
+        ),
+        team=team.policies(run["agent_id"], run.get("agent_manifest") or {}),
+    )
+    decision_id = uuid4()
+    await audit.append(
+        conn,
+        "decision",
+        principal=run["principal"],
+        agent_id=run["agent_id"],
+        run_id=run["id"],
+        detail={
+            "decision_id": str(decision_id),
+            "action": action,
+            **(detail or {}),
+            "effect": decision.effect,
+            "policies": list(decision.policies),
+            "call_id": call_id,
+        },
+    )
+    telemetry.decisions.add(1, {"action": action, "effect": decision.effect.value})
+    trace.get_current_span().set_attributes(
+        {
+            "coworkers.action": action,
+            "coworkers.decision.id": str(decision_id),
+            "coworkers.decision.effect": decision.effect.value,
+            "coworkers.decision.policies": list(decision.policies),
+        }
+    )
+    return decision, decision_id
+
+
+async def find(
+    conn: AsyncConnection[DictRow],
+    engine: PolicyEngine,
+    run: DictRow,
+    *,
+    active: bool,
+    call_id: str,
+    arguments: Mapping[str, Any],
+) -> Found | str:
+    """Decide and run a search of the directory. Returns the matches, or why it was refused."""
+    decision, decision_id = await _decide(
+        conn, engine, run, FIND, "directory", active=active, call_id=call_id
+    )
+    if decision.effect is not Effect.ALLOW:
+        return decision.reason
+    rows, total = await directory(conn, run, str(arguments.get("query", "")))
+    matches = [
+        {"agent": r["id"], "channel": r["home_channel"], "description": r["description"] or ""}
+        for r in rows
+        if r["rank"] > 0
+    ]
+    found: dict[str, Any] = {"agents": matches, "searched": total}
+    if not matches:
+        found["note"] = "No agent matches these words. Try other words, or say that none fits."
+    # Every employee can open the directory in the console, so it restricts no answer.
+    return Found(json.dumps({**found, "audience": "everyone"}, indent=2), str(decision_id))
 
 
 async def delegate(
@@ -76,53 +210,24 @@ async def delegate(
     used = await cur.fetchone()
     assert used is not None
     chain = [f"agent:{run['agent_id']}", *run["actor_chain"]]
-    decision = engine.decide(
-        Request(
-            agent=run["agent_id"],
-            action=ASK,
-            resource_type="Agent",
-            resource_id=callee_id,
-            context={
-                "venue_restricted": bool(run["venue"].get("restricted", True)),
-                "data_class": "internal",
-                "agent_active": active,
-                "grant_active": True,  # the mesh is open; what the callee may read is its own
-                "delegated": bool(run["actor_chain"]),
-                "writes": False,
-                "callee_active": bool(callee) and callee["status"] == "published",
-                "delegation_depth": len(run["actor_chain"]),
-                "delegation_cycle": f"agent:{callee_id}" in chain,
-                "delegations_used": used["n"],
-            },
-        ),
-        team=team.policies(run["agent_id"], run.get("agent_manifest") or {}),
-    )
-    decision_id = uuid4()
-    await audit.append(
+    decision, decision_id = await _decide(
         conn,
-        "decision",
-        principal=run["principal"],
-        agent_id=run["agent_id"],
-        run_id=run["id"],
-        detail={
-            "decision_id": str(decision_id),
-            "action": ASK,
-            "callee": callee_id,
-            "effect": decision.effect,
-            "policies": list(decision.policies),
-            "call_id": call_id,
+        engine,
+        run,
+        ASK,
+        callee_id,
+        active=active,
+        call_id=call_id,
+        facts={
+            "callee_active": bool(callee) and callee["status"] == "published",
+            "delegation_depth": len(run["actor_chain"]),
+            "delegation_cycle": f"agent:{callee_id}" in chain,
+            "delegations_used": used["n"],
         },
+        detail={"callee": callee_id},
     )
-    telemetry.decisions.add(1, {"action": ASK, "effect": decision.effect.value})
     trace.get_current_span().set_attributes(
-        {
-            "coworkers.action": ASK,
-            "coworkers.mesh.callee": callee_id,
-            "coworkers.mesh.depth": len(run["actor_chain"]),
-            "coworkers.decision.id": str(decision_id),
-            "coworkers.decision.effect": decision.effect.value,
-            "coworkers.decision.policies": list(decision.policies),
-        }
+        {"coworkers.mesh.callee": callee_id, "coworkers.mesh.depth": len(run["actor_chain"])}
     )
     if decision.effect is not Effect.ALLOW or callee is None:
         return decision.reason
@@ -169,15 +274,22 @@ async def complete(
         )
         row = await cur.fetchone()
         restricted = bool(row and row["restricted"]) and ok
-        text = json.dumps(
+        agent, said = run["agent_id"], answer.strip()
+        asks_back = ok and said.upper().startswith(QUESTION)
+        reply = (
             {
-                "agent": run["agent_id"],
-                "answer": answer,
-                # What the consulted agent read decides who may hear the answer.
-                "audience": "restricted" if restricted else "everyone",
-            },
-            indent=2,
-            ensure_ascii=False,
+                "question": said[len(QUESTION) :].strip(),
+                "note": f"{agent} needs this to answer. If you know it, consult {agent} again "
+                "with the full question and this fact. If you do not, put the question to "
+                f"{run['principal']}.",
+            }
+            if asks_back
+            else {"answer": answer}
+        )
+        # What the consulted agent read decides who may hear its answer, or its question.
+        audience = "restricted" if restricted else "everyone"
+        text = json.dumps(
+            {"agent": agent, **reply, "audience": audience}, indent=2, ensure_ascii=False
         )
         result = {"text": text, "is_error": not ok, "restricted": restricted}
         await conn.execute(
@@ -208,6 +320,7 @@ async def complete(
                 "action": ASK,
                 "callee": run["agent_id"],
                 "callee_run": str(run["id"]),
+                "asked_back": asks_back,
                 "is_error": not ok,
                 "restricted": restricted,
             },

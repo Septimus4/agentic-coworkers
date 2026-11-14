@@ -93,6 +93,7 @@ does nothing else and is small.
 | One person's "allow for 30 days" lets the agent act in someone else's name unasked | A standing approval covers only runs of the person who gave it | APP-05 |
 | A program approves on a person's behalf | The integration API can start and read runs; it has no operation that decides | API-03 |
 | Text from a source is read as an instruction | It reaches the model only in a block marked as data, under a standing rule | INJ-06 |
+| Agents keep each other busy with questions, or a question back carries what was read into a room | A question back ends the consulted run and is handed over like an answer, with its audience; answering it is a new consultation under the same cap | MESH-05 |
 
 ### Data exposure
 
@@ -192,7 +193,11 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
     against live data. Nothing runs the checks again when the model behind a name changes,
     and the seeded agents are published without running theirs. Checks say what an agent
     did, not whether its answer was right.
-16. **This is a development deployment**: Keycloak in dev mode with a default admin password,
+16. **A question back can be a lure.** A consulted agent's question reaches the person in
+    the asking agent's words. Text planted in a source could make an agent ask for something
+    it has no need of. The reply is an ordinary chat message under the same rules as any
+    other, and nothing checks that the question was needed.
+17. **This is a development deployment**: Keycloak in dev mode with a default admin password,
     seeded demo passwords, no TLS, images not scanned. `ENVIRONMENT=production` makes the
     platform refuse its own laptop settings; it cannot check what surrounds it.
 

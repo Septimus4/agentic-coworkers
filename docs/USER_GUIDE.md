@@ -40,7 +40,8 @@ It replies in the thread. Short questions work inside a thread: it reads the ear
 of that thread, and nothing else in the channel.
 
 Not sure which agent to ask? Ask `@foo` in `#town-square`. It finds the right team's agent,
-asks it for you, and tells you who answered.
+asks it for you, and tells you who answered. If that agent needs one more fact from you, you
+get its question instead of a guess: reply in the same thread, mentioning `@foo` again.
 
 ### Without typing a question
 
@@ -113,7 +114,8 @@ Anyone on a team can set one up. Nobody has to write a prompt or touch Mattermos
 
 On the agent's page, **Change** opens:
 
-- **What it is for.** One sentence, shown in the directory.
+- **What it is for.** One sentence, shown in the directory. Other agents find yours by the
+  words in it, so use the words people ask with ("VPN", "payslip", "discount").
 - **Channels.** Open channels it joins, besides your team channel. It is never added to
   private channels.
 - **Skills.** One per line: `label | emoji | what to do`. The emoji is optional. Each becomes

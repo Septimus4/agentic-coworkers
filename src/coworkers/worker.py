@@ -38,7 +38,6 @@ from coworkers.sts.http import HttpTokenClient
 log = logging.getLogger("coworkers.worker")
 WORKER = f"{socket.gethostname()}-{os.getpid()}"
 
-DIRECTORY_LIMIT = 25  # agents listed to the model; beyond that the directory needs a search
 EXHAUSTED = "I ran out of steps before finishing. Try a narrower question."
 FAILED = "Something went wrong on my side and I could not finish. The team has the details."
 
@@ -56,14 +55,8 @@ async def tools_for(pool: Pool, run: DictRow, manifest: Mapping[str, Any]) -> li
             (agent_id,),
         )
         sources = await cur.fetchall()
-        cur = await conn.execute(
-            "SELECT a.id, a.home_channel, v.manifest->>'description' AS description "
-            "FROM agents a JOIN agent_versions v ON v.agent_id = a.id "
-            "AND v.version = a.published_version WHERE a.status = 'published' AND a.id <> %s "
-            "AND NOT ('agent:' || a.id = ANY(%s)) ORDER BY a.id LIMIT %s",
-            (agent_id, run["actor_chain"], DIRECTORY_LIMIT),
-        )
-        others = await cur.fetchall()
+        # Not the whole directory: the agents that fit this question best.
+        others, total = await mesh.directory(conn, run, str(run["input"].get("text", "")))
     tools = [
         ToolSpec(f"{s['id']}.{t['name']}", t["description"], t["parameters"])
         for s in sources
@@ -71,24 +64,39 @@ async def tools_for(pool: Pool, run: DictRow, manifest: Mapping[str, Any]) -> li
         if f"{s['id']}.{t['name']}" not in off
     ]
     if others and len(run["actor_chain"]) < mesh.MAX_DEPTH and mesh.ASK not in off:
-        tools.append(ask_agent_tool(others))
+        tools.append(ask_agent_tool(others, total))
+        if total > len(others) and mesh.FIND not in off:
+            tools.append(FIND_AGENT_TOOL)
     return tools
 
 
-def ask_agent_tool(others: list[DictRow]) -> ToolSpec:
-    """The directory, as a tool: who else there is to ask, and what each is for."""
+def ask_agent_tool(others: list[DictRow], total: int) -> ToolSpec:
+    """Who else there is to ask, and what each is for: all of them while they are few,
+    otherwise the ones that fit the question best."""
     directory = "\n".join(
         f"- {a['id']} ({a['home_channel']}): {a['description'] or ''}" for a in others
     )
+    whole = total == len(others)
+    listed = (
+        "Agents:"
+        if whole
+        else f"There are {total} agents. These fit the question best; if none is right, "
+        f"search the others with {mesh.FIND}:"
+    )
+    agent: dict[str, Any] = {"type": "string", "description": "The agent's id."}
+    if whole:
+        agent["enum"] = [a["id"] for a in others]
     return ToolSpec(
         mesh.ASK,
         "Consult another team's agent when the question belongs to that team. It answers for "
         "the same person, from its own team's sources and rules. It only answers: it does not "
-        "create or change anything. Agents:\n" + directory,
+        "create or change anything. It may reply with a question instead: if you know the "
+        "answer, consult it again with the full question and that fact; if you do not, put "
+        f"its question to the person. {listed}\n{directory}",
         {
             "type": "object",
             "properties": {
-                "agent": {"type": "string", "enum": [a["id"] for a in others]},
+                "agent": agent,
                 "question": {
                     "type": "string",
                     "description": "The full question, with the context the other agent needs.",
@@ -99,16 +107,36 @@ def ask_agent_tool(others: list[DictRow]) -> ToolSpec:
     )
 
 
+FIND_AGENT_TOOL = ToolSpec(
+    mesh.FIND,
+    "Search the directory of teams' agents by what they are for. Returns the few that match "
+    f"best, to consult with {mesh.ASK}.",
+    {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "A few words for the subject, e.g. 'payroll', 'vpn access'.",
+            }
+        },
+        "required": ["query"],
+    },
+)
+
+
 def first_messages(manifest: dict[str, Any], run: DictRow) -> list[Message]:
     thread = run["input"].get("thread") or []
     context = "".join(f"{m['by']}: {m['text']}\n" for m in thread)
     name = run["venue"].get("channel_name")
     where = f"#{name}" if name else "a private conversation"
     if asked_by := run["input"].get("asked_by"):
-        # Consulted by another agent: same person, and nobody is here to answer a question back.
+        # Consulted by another agent, for the same person. It may ask one thing back, which
+        # ends this run (see ``mesh.complete``).
         user = (
             f"The agent {asked_by} consults you on behalf of {run['principal']}. Answer from "
-            f"your sources; do not ask anything back.\n{run['input'].get('text', '')}"
+            "your sources. If you cannot answer without one fact that only they would know, "
+            f"reply with a single line that starts with {mesh.QUESTION} and asks for it. "
+            f"Otherwise ask nothing back.\n{run['input'].get('text', '')}"
         )
         return [Message("system", system_prompt(manifest, run["principal"])), Message("user", user)]
     user = (

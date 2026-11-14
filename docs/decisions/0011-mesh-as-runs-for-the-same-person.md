@@ -24,6 +24,9 @@ agents outside the platform, more than is needed inside one trust domain.
 consulted agent cannot ask a clarifying question back or propose a change; the person has to
 go to that agent directly for those.
 
+**Later.** [Decision 0016](0016-a-searched-directory-and-a-question-back.md) adds a question
+back and a searched directory. Proposing a change is still left to the person.
+
 **In production.** A token budget per chain, a searchable directory once there are more agents
 than fit in a tool description, per-team opt-out of being consulted, and A2A at the edge for
 agents that live outside the platform.

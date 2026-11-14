@@ -225,8 +225,47 @@ What makes it safe to leave open by default:
 
 The asking run does not hold a worker while it waits: it parks like a run waiting for a human,
 and the answer is written into its action ledger exactly where a connector's result would be.
-The directory is given to the model as the tool's description (the 25 first live agents);
-beyond that it needs a search, which is not built.
+
+**Finding the right agent among hundreds.** The directory is retrieved, not listed. An agent
+is shown the eight live agents that fit the question best: Postgres full-text search over
+name, description, channel and skills, where any word may match and more matches rank higher.
+When there are more than eight, it also gets `agents.find(query)` to search the rest in its
+own words. Searching is an action like any other: policy decides it, the audit log records
+it, the token service answers it from the registry. The cost in each model call is eight
+lines however many agents exist. Matching is by words, so it is blind to synonyms; the
+one-line description of an agent is what makes it findable.
+
+**A question back.** A consulted agent that lacks one fact only the asker has replies with a
+question instead of guessing. That ends its run; nothing waits half-done.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as lee.kowalski
+  participant F as foo (front door)
+  participant D as deal-desk
+  U->>F: can we give this customer the discount they asked for?
+  F->>D: agents.ask (consultation 1 of 4)
+  D->>D: reads the Contract Playbook: the rule depends on the percentage
+  D-->>F: QUESTION: what discount percentage did the customer ask for?
+  Note over D: run done. The question carries the audience of what was read
+  alt foo knows it from the thread
+    F->>D: agents.ask, the full question with the fact (consultation 2)
+    D-->>F: answer
+  else foo does not know
+    F->>U: Deal Desk needs to know: what percentage?
+    U->>F: 15% (a reply in the thread starts a new run, which sees the thread)
+    F->>D: agents.ask, the full question
+    D-->>F: answer
+  end
+  F->>U: answer, and which agent it came from
+```
+
+A question back is handed over exactly like an answer: into the asking run's ledger, with the
+audience of what the consulted agent had read. Answering it is a new consultation under the
+same cap of four, so two agents cannot keep each other busy. The consulted agent starts again
+on the second consultation and reads its sources a second time: more tokens, no state to
+clean up. See [decision 0016](decisions/0016-a-searched-directory-and-a-question-back.md).
 
 ## The integration API: other programs asking, as a person
 
@@ -670,7 +709,8 @@ the tools of sources they hold a live grant for.
 | Integration API (`/api/v1`) with an OpenAPI description, IdP access tokens, device sign-in script | Built, tested; verified live and by `scripts/smoke.py`. No rate limits, no streaming |
 | Documentation site (Docusaurus over `docs/`, served at `/help`, linked from the console) | Built; broken links fail the image build; checked by `scripts/smoke.py` |
 | Run reliability: one reply per run, conversation saved before each action, graceful worker stop, delivery retried when chat is down | Built, tested (`tests/test_worker.py`, `tests/test_loop.py`, `tests/test_queue.py`, `tests/test_audience.py`) |
-| Mesh: `agents.ask`, front door `@foo`, four seeded agents | Built, tested; verified live with the real model. No directory search beyond 25 agents; token budget per chain not built |
+| Mesh: `agents.ask`, front door `@foo`, four seeded agents | Built, tested; verified live with the real model. Token budget per chain not built |
+| Mesh: directory search (`agents.find`) and a question back | Built, tested with 34 agents. A question back verified live through Mattermost with the real model, including the person answering in the thread. The search verified with the real model against the test database, not on the demo stack, which has five agents |
 | Workers handle several runs at once (`WORKER_CONCURRENCY`, default 4) | Built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |
 | Team settings per agent: model, step limit, per-action choices as Cedar policies | Built, tested (policy, token service, console, worker) |

@@ -337,3 +337,171 @@ async def test_an_answer_that_arrives_while_the_asker_is_parking_is_not_lost(
     assert await state(pool, parent) == "running"
     await queue.suspend(pool, parent, worker="asker", on_agent=True)
     assert await state(pool, parent) == "queued"  # straight back on the queue, not stuck waiting
+
+
+# --- The directory: shown in part, searched for the rest ---
+
+
+async def many_agents(pool: Pool) -> None:
+    """Thirty more live teams' agents, two of which matter below; and some that are not live."""
+    teams = {f"team-{n:02}": f"Questions for team {n}" for n in range(30)}
+    teams |= {
+        "payroll-help": "Payslips, expenses and payroll deadlines",
+        "vpn-help": "VPN access, laptops and accounts",
+        "vpn-draft": "VPN access, not published yet",
+        "vpn-old": "VPN access, suspended",
+    }
+    async with pool.connection() as conn:
+        for agent, description in teams.items():
+            status = {"vpn-draft": "draft", "vpn-old": "suspended"}.get(agent, "published")
+            await conn.execute(
+                "INSERT INTO agents (id, home_channel, sponsor, status, published_version) "
+                "VALUES (%s, %s, 'sam', %s, 1)",
+                (agent, f"team-{agent}", status),
+            )
+            await conn.execute(
+                "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
+                "VALUES (%s, 1, %s, 'sam')",
+                (agent, Jsonb({"id": agent, "home_channel": "t", "description": description})),
+            )
+
+
+async def test_an_agent_is_shown_the_agents_that_fit_the_question_and_finds_the_rest(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    service, _, systems = world
+    await many_agents(pool)
+    parent = await queue.enqueue(
+        pool,
+        agent_id="foo",
+        agent_version=1,
+        event_key=uuid4().hex,
+        principal="lee.kowalski",
+        venue={"surface": "mattermost", "channel_name": "town-square", "restricted": False},
+        input={"text": "When is the payroll deadline, and how do I get VPN access?"},
+    )
+    assert parent is not None
+    find = ToolCall("f1", "agents.find", {"query": "laptop accounts"})
+    ask_vpn = ToolCall("a1", "agents.ask", {"agent": "vpn-help", "question": "VPN access?"})
+    run = await work(pool, service, systems, Turn(tool_calls=(find,)), Turn(tool_calls=(ask_vpn,)))
+
+    # The model is told about eight of the 34, the ones that fit the question first.
+    ask_tool, find_tool = await worker.tools_for(pool, run, {})
+    assert (ask_tool.name, find_tool.name) == ("agents.ask", "agents.find")
+    listed = [line.split(" ")[1] for line in ask_tool.description.splitlines() if line[:2] == "- "]
+    assert len(listed) == mesh.SHOWN and set(listed[:2]) == {"payroll-help", "vpn-help"}
+    assert "There are 34 agents" in ask_tool.description
+    assert "enum" not in ask_tool.parameters["properties"]["agent"]
+    assert not {"foo", "vpn-draft", "vpn-old"} & set(listed)
+
+    # Searching is an action like any other: decided, recorded, and its result kept.
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT detail->>'action' AS action, detail->>'effect' AS effect FROM audit_events "
+            "WHERE run_id = %s AND kind = 'decision' ORDER BY seq",
+            (parent,),
+        )
+        assert [(d["action"], d["effect"]) for d in await cur.fetchall()] == [
+            ("agents.find", "allow"),
+            ("agents.ask", "allow"),
+        ]
+        cur = await conn.execute(
+            "SELECT result FROM actions WHERE run_id = %s AND action = 'agents.find'", (parent,)
+        )
+        found = await cur.fetchone()
+    assert found is not None and found["result"]["restricted"] is False
+    assert [a["agent"] for a in json.loads(found["result"]["text"])["agents"]] == ["vpn-help"]
+    assert await state(pool, parent) == "waiting_agent"  # and the one it found was consulted
+
+
+async def test_the_directory_search_finds_only_live_agents_and_says_when_nothing_matches(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems], engine: PolicyEngine
+) -> None:
+    service, _, _ = world
+    await many_agents(pool)
+    parent = await ask(pool)
+    await queue.claim(pool, worker="w", lease_seconds=30)
+
+    async def search(call_id: str, query: str) -> dict[str, Any]:
+        found = await service.request(parent, call_id, "agents.find", {"query": query})
+        assert isinstance(found, mesh.Found)
+        return json.loads(found.text)
+
+    vpn = await search("f1", "VPN")
+    assert [a["agent"] for a in vpn["agents"]] == ["vpn-help"]  # not the draft, not the suspended
+    assert (vpn["searched"], vpn["audience"]) == (34, "everyone")
+    assert len((await search("f2", "team questions"))["agents"]) == mesh.SHOWN
+    nothing = await search("f3", "the of and")
+    assert nothing["agents"] == [] and "No agent matches" in nothing["note"]
+    assert (await search("f4", "front door foo"))["agents"] == []  # never the agent itself
+
+    # The platform's floors hold for it as for any action.
+    floor = engine.decide(
+        Request(agent="foo", action="agents.find", context={**OK, "venue_restricted": True})
+    )
+    assert floor.effect is Effect.DENY and "platform.floor.restricted-venue" in floor.policies
+
+
+# --- Asking back ---
+
+
+@pytest.mark.safety(
+    "MESH-05",
+    "A consulted agent's question back carries what it read into a room, or lets agents keep "
+    "each other busy with questions",
+    "A question back ends the consulted run and is handed over like an answer, with the "
+    "audience of what was read; answering it is a new consultation under the same cap",
+)
+async def test_a_consulted_agent_may_ask_one_thing_back_instead_of_answering(
+    pool: Pool, world: tuple[TokenService, TokenIssuer, Systems]
+) -> None:
+    service, _, systems = world
+    parent = await ask(pool)
+    await work(pool, service, systems, Turn(tool_calls=(ASK_DEAL_DESK,)))
+
+    # The deal desk reads something restricted, then needs a fact only the asker has.
+    code = ToolCall("s1", "code.search", {"query": "discounts"})
+    child = await work(
+        pool,
+        service,
+        systems,
+        Turn(tool_calls=(code,)),
+        Turn(text="QUESTION: Which region is the customer in?"),
+    )
+    prompt = worker.first_messages({"id": "deal-desk", "home_channel": "t"}, child)[1].content
+    assert "starts with QUESTION:" in prompt
+    assert await state(pool, child["id"]) == "done"  # nothing is left waiting half-done
+    assert await state(pool, parent) == "queued"
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT result FROM actions WHERE run_id = %s AND action = 'agents.ask'", (parent,)
+        )
+        ledger = await cur.fetchone()
+        cur = await conn.execute(
+            "SELECT detail FROM audit_events WHERE run_id = %s AND kind = 'action.executed'",
+            (parent,),
+        )
+        executed = await cur.fetchone()
+    assert ledger is not None and executed is not None
+    handed = json.loads(ledger["result"]["text"])
+    assert handed["question"] == "Which region is the customer in?" and "answer" not in handed
+    assert "consult deal-desk again" in handed["note"]
+    assert (handed["audience"], ledger["result"]["restricted"]) == ("restricted", True)
+    assert executed["detail"]["asked_back"] is True
+
+    # The front door knows the region from the thread, and consults again: a second
+    # consultation of the four a request may make, with the fact in the question.
+    again = ToolCall(
+        "ask2", "agents.ask", {"agent": "deal-desk", "question": "15% off, customer in EMEA?"}
+    )
+    await work(pool, service, systems, Turn(tool_calls=(again,)))
+    second = await work(pool, service, systems, Turn(text="In EMEA: the VP Sales."))
+    assert second["input"]["text"] == "15% off, customer in EMEA?"
+    assert second["id"] != child["id"]
+    await work(pool, service, systems, Turn(text="From deal-desk: the VP Sales."))
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT count(*) AS n FROM runs WHERE venue->>'root_run' = %s", (str(parent),)
+        )
+        assert await cur.fetchone() == {"n": 2}
+    assert await state(pool, parent) == "done"

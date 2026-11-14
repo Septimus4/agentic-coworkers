@@ -18,7 +18,7 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
 from coworkers import mesh, telemetry
-from coworkers.mesh import Delegated
+from coworkers.mesh import Delegated, Found
 from coworkers.policy import Effect, PolicyEngine, Request, team
 from coworkers.store import audit
 from coworkers.store.db import Pool
@@ -45,7 +45,7 @@ class Denied:
     reason: str
 
 
-Grant = Granted | NeedsApproval | Denied | Delegated
+Grant = Granted | NeedsApproval | Denied | Delegated | Found
 
 
 class TokenClient(Protocol):
@@ -72,10 +72,12 @@ class TokenService:
             if facts is None:
                 return Denied("unknown run, or the run is not active")
             run, source = facts["run"], facts["source"]
-            if action == mesh.ASK:
-                # No source system and no token: the "action" is a run of another agent,
-                # which this service starts itself once policy allows it.
-                asked = await mesh.delegate(
+            if action in (mesh.ASK, mesh.FIND):
+                # No source system and no token. Asking is a run of another agent, which this
+                # service starts itself once policy allows it; finding one is a search of the
+                # platform's own registry.
+                on_mesh = mesh.delegate if action == mesh.ASK else mesh.find
+                outcome = await on_mesh(
                     conn,
                     self._engine,
                     run,
@@ -83,7 +85,7 @@ class TokenService:
                     call_id=call_id,
                     arguments=arguments,
                 )
-                return asked if isinstance(asked, Delegated) else Denied(asked)
+                return Denied(outcome) if isinstance(outcome, str) else outcome
             if source is None:
                 return await self._deny(conn, run, action, ("platform.unknown-source",))
 

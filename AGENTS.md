@@ -207,7 +207,9 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   suddenly forbidden, a caller is not passing them.
 - **`agents.ask` has no connector and no token.** The token service starts the consulted run
   itself; the answer arrives in the asking run's `actions` row. A consulted run has
-  `venue.surface = "agent"`, never posts to chat and cannot write.
+  `venue.surface = "agent"`, never posts to chat and cannot write. `agents.find` is the same
+  kind of action: the token service decides it and answers it from the registry. A consulted
+  agent's reply that starts with `QUESTION:` is handed over as a question, not an answer.
 - **Secrets are one file per process** under `deploy/.secrets/`. When a process needs a new
   secret, add it to that process's file in `bootstrap.py` and its `env_file` in the compose
   overlay. Never give the worker `surface.env`, `actions.env` or a connector's file.

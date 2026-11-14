@@ -21,7 +21,7 @@ from coworkers import approvals, audience, skills, telemetry
 from coworkers.api import v1
 from coworkers.config import get_settings
 from coworkers.console import actions, auth, views
-from coworkers.mesh import Delegated
+from coworkers.mesh import Delegated, Found
 from coworkers.policy import PolicyEngine
 from coworkers.store.db import apply_schema, open_pool
 from coworkers.sts import Denied, Granted, NeedsApproval, TokenIssuer, TokenService
@@ -123,6 +123,7 @@ _KINDS: dict[type, str] = {
     Granted: "granted",
     NeedsApproval: "needs_approval",
     Delegated: "delegated",
+    Found: "found",
     Denied: "denied",
 }
 

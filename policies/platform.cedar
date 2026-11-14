@@ -70,6 +70,10 @@ unless { context.callee_active };
 @id("platform.default.ask-agent")
 permit (principal, action == Action::"agents.ask", resource);
 
+// And may search the directory of live agents, which every employee can open in the console.
+@id("platform.default.find-agent")
+permit (principal, action == Action::"agents.find", resource);
+
 // Default: reading is allowed wherever the agent has a grant.
 @id("platform.default.read")
 permit (principal, action in [Action::"wiki.search", Action::"wiki.read",
