@@ -10,12 +10,16 @@ from __future__ import annotations
 import hashlib
 import hmac
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Literal
 from uuid import UUID
 
+from sqlalchemy import func, select, update
+
 from coworkers import telemetry
 from coworkers.store import audit, queue
-from coworkers.store.db import Pool
+from coworkers.store.db import Pool, fetch_one
+from coworkers.store.tables import approvals, grants, runs
 
 Choice = Literal["approve", "approve_30d", "decline"]
 CHOICES: tuple[Choice, ...] = ("approve", "approve_30d", "decline")
@@ -40,14 +44,14 @@ class Outcome:
 
 async def decide(pool: Pool, approval_id: UUID, choice: Choice, user: str) -> Outcome:
     """Record ``user``'s decision and put the parked run back on the queue."""
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(
-            "SELECT a.*, r.agent_id, r.principal, r.trace_context FROM approvals a "
-            "JOIN runs r ON r.id = a.run_id "
-            "WHERE a.id = %s FOR UPDATE OF a",
-            (approval_id,),
-        )
-        approval = await cur.fetchone()
+    stmt = (
+        select(approvals, runs.c.agent_id, runs.c.principal, runs.c.trace_context)
+        .join(runs, runs.c.id == approvals.c.run_id)
+        .where(approvals.c.id == approval_id)
+        .with_for_update(of=approvals)
+    )
+    async with pool.begin() as conn:
+        approval = await fetch_one(conn, stmt)
         if approval is None:
             return Outcome(False, "This request no longer exists.")
         if user != approval["approver"]:
@@ -57,22 +61,21 @@ async def decide(pool: Pool, approval_id: UUID, choice: Choice, user: str) -> Ou
 
         decision = "denied" if choice == "decline" else "approved"
         await conn.execute(
-            "UPDATE approvals SET decision = %s, decided_by = %s, decided_at = now() WHERE id = %s",
-            (decision, user, approval_id),
+            update(approvals)
+            .where(approvals.c.id == approval_id)
+            .values(decision=decision, decided_by=user, decided_at=func.now())
         )
         if choice == "approve_30d":
             # A standing grant: this person's, for this agent and action, expiring, revocable.
             await conn.execute(
-                "INSERT INTO grants (agent_id, source_id, action, requested_by, approved_by, "
-                "expires_at) VALUES (%s, %s, %s, %s, %s, now() + make_interval(days => %s))",
-                (
-                    approval["agent_id"],
-                    approval["action"].split(".", 1)[0],
-                    approval["action"],
-                    f"agent:{approval['agent_id']}",
-                    user,
-                    STANDING_DAYS,
-                ),
+                grants.insert().values(
+                    agent_id=approval["agent_id"],
+                    source_id=approval["action"].split(".", 1)[0],
+                    action=approval["action"],
+                    requested_by=f"agent:{approval['agent_id']}",
+                    approved_by=user,
+                    expires_at=func.now() + timedelta(days=STANDING_DAYS),
+                )
             )
         await audit.append(
             conn,

@@ -15,32 +15,41 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from psycopg.types.json import Jsonb
+from sqlalchemy import ColumnElement, FromClause, exists, func, or_, select
 
 from coworkers.approvals import Outcome
 from coworkers.store import audit
-from coworkers.store.db import Pool
+from coworkers.store.db import Pool, fetch_one
+from coworkers.store.tables import actions, outbox, runs
 
-# SQL over ``runs r``: did this run read anything restricted, or continue from a run that did?
-RESTRICTED_RUN = (
-    "(COALESCE(r.input->>'restricted_context', 'false') = 'true' OR EXISTS (SELECT 1 FROM "
-    "actions x WHERE x.run_id = r.id AND x.result->>'restricted' = 'true'))"
-)
+
+def restricted(r: FromClause = runs) -> ColumnElement[bool]:
+    """Over ``runs`` (or an alias of it): did this run read anything restricted, or continue
+    from a run that did? Every query that decides who may see an answer uses this one rule."""
+    return or_(
+        func.coalesce(r.c.input["restricted_context"].astext, "false") == "true",
+        exists().where(actions.c.run_id == r.c.id, actions.c.result["restricted"].astext == "true"),
+    )
 
 
 async def share(pool: Pool, run_id: UUID, user: str) -> Outcome:
     """The asker posts an answer they received privately into the place they asked."""
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(
-            "SELECT r.agent_id, r.principal, "
-            "(SELECT o.payload FROM outbox o WHERE o.run_id = r.id AND o.kind = 'reply' "
-            " AND o.payload->>'shared_by' IS NULL ORDER BY o.id DESC LIMIT 1) AS answer, "
-            "EXISTS (SELECT 1 FROM outbox o WHERE o.run_id = r.id "
-            " AND o.payload->>'shared_by' IS NOT NULL) AS shared "
-            "FROM runs r WHERE r.id = %s FOR UPDATE",
-            (run_id,),
-        )
-        run = await cur.fetchone()
+    shared_by = outbox.c.payload["shared_by"].astext
+    answer = (
+        select(outbox.c.payload)
+        .where(outbox.c.run_id == runs.c.id, outbox.c.kind == "reply", shared_by.is_(None))
+        .order_by(outbox.c.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    shared = exists().where(outbox.c.run_id == runs.c.id, shared_by.is_not(None))
+    stmt = (
+        select(runs.c.agent_id, runs.c.principal, answer.label("answer"), shared.label("shared"))
+        .where(runs.c.id == run_id)
+        .with_for_update(of=runs)
+    )
+    async with pool.begin() as conn:
+        run = await fetch_one(conn, stmt)
         if run is None or run["answer"] is None:
             return Outcome(False, "There is nothing to share.")
         if user != run["principal"]:
@@ -48,8 +57,11 @@ async def share(pool: Pool, run_id: UUID, user: str) -> Outcome:
         if run["shared"]:
             return Outcome(False, "You already shared this answer.")
         await conn.execute(
-            "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, 'reply', %s)",
-            (run_id, Jsonb({"text": run["answer"]["text"], "shared_by": user})),
+            outbox.insert().values(
+                run_id=run_id,
+                kind="reply",
+                payload={"text": run["answer"]["text"], "shared_by": user},
+            )
         )
         await audit.append(
             conn,

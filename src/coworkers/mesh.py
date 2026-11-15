@@ -35,16 +35,27 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from opentelemetry import trace
-from psycopg import AsyncConnection
-from psycopg.rows import DictRow
-from psycopg.types.json import Jsonb
+from sqlalchemy import (
+    Float,
+    Text,
+    and_,
+    case,
+    cast,
+    exists,
+    func,
+    literal,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONPATH, REAL, insert
 
 from coworkers import telemetry
-from coworkers.audience import RESTRICTED_RUN
+from coworkers.audience import restricted as restricted_run
 from coworkers.model.embed import Embedder
 from coworkers.policy import Decision, Effect, PolicyEngine, Request, team
 from coworkers.store import audit
-from coworkers.store.db import Pool
+from coworkers.store.db import Conn, Pool, Row, fetch_all, fetch_one
+from coworkers.store.tables import actions, agent_index, agent_versions, agents, runs
 
 log = logging.getLogger("coworkers.mesh")
 
@@ -54,40 +65,118 @@ MAX_DEPTH = 2
 SHOWN = 8  # agents described to a model at once; with more, the rest are found by search
 QUESTION = "QUESTION:"  # how a consulted agent's reply starts when it asks instead of answering
 
+
 # Live agents a run could consult, the best match first. Two rankings, merged by reciprocal
 # rank (1 / (60 + position) from each, added up): by words, where an agent that has any of
 # the words is a candidate and one that has more ranks higher; and by meaning, the cosine
 # between the question's vector and the agent's. An agent found both ways comes first.
-_TEXT = (
-    "concat_ws(' ', a.id, a.home_channel, v.manifest->>'display_name', "
-    "v.manifest->>'description', jsonb_path_query_array(v.manifest, '$.skills[*].label')::text, "
-    "jsonb_path_query_array(v.manifest, '$.checks[*].ask')::text)"
-)
-_DIRECTORY = (
-    "WITH live AS (SELECT a.id, a.home_channel, v.manifest->>'description' AS description, "  # noqa: S608
-    f"ts_rank(to_tsvector('english', {_TEXT}), q) AS words, "
-    "cosine(i.embedding, %(vector)s::real[]) AS meaning "
-    "FROM agents a JOIN agent_versions v ON v.agent_id = a.id "
-    "AND v.version = a.published_version LEFT JOIN agent_index i ON i.agent_id = a.id "
-    "AND i.version = a.published_version AND i.model = %(model)s, "
-    "to_tsquery('english', replace(plainto_tsquery('english', %(about)s)::text, '&', '|')) q "
-    "WHERE a.status = 'published' AND a.id <> %(self)s "
-    "AND NOT ('agent:' || a.id = ANY(%(chain)s))), "
-    "ranked AS (SELECT *, count(*) OVER () AS total, "
-    "CASE WHEN words > 0 THEN rank() OVER (ORDER BY words DESC) END AS by_words, "
-    "CASE WHEN meaning IS NOT NULL THEN rank() OVER (ORDER BY meaning DESC NULLS LAST) END "
-    "AS by_meaning FROM live) "
-    "SELECT id, home_channel, description, total, words, meaning, "
-    "COALESCE(1.0 / (60 + by_words), 0) + COALESCE(1.0 / (60 + by_meaning), 0) AS score "
-    "FROM ranked ORDER BY score DESC, id LIMIT %(limit)s"
-)
-# Live agents whose vector is missing or was made from another version or model.
-_UNINDEXED = (
-    "SELECT a.id, a.published_version AS version, v.manifest FROM agents a "
-    "JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.published_version "
-    "WHERE a.status = 'published' AND NOT EXISTS (SELECT 1 FROM agent_index i WHERE "
-    "i.agent_id = a.id AND i.version = a.published_version AND i.model = %s) LIMIT 200"
-)
+def _directory(
+    about: str, vector: list[float] | None, model: str, caller: str, chain: list[str], limit: int
+) -> Any:
+    def listed(path: str) -> Any:
+        return cast(
+            func.jsonb_path_query_array(agent_versions.c.manifest, cast(path, JSONPATH)), Text
+        )
+
+    manifest = agent_versions.c.manifest
+    words_of = func.concat_ws(
+        " ",
+        agents.c.id,
+        agents.c.home_channel,
+        manifest["display_name"].astext,
+        manifest["description"].astext,
+        listed("$.skills[*].label"),
+        listed("$.checks[*].ask"),
+    )
+    # Any of the words, not all of them: plainto_tsquery joins them with '&'.
+    any_word = func.to_tsquery(
+        "english", func.replace(cast(func.plainto_tsquery("english", about), Text), "&", "|")
+    )
+    live = (
+        select(
+            agents.c.id,
+            agents.c.home_channel,
+            manifest["description"].astext.label("description"),
+            func.ts_rank(func.to_tsvector("english", words_of), any_word).label("words"),
+            func.cosine(agent_index.c.embedding, cast(vector, ARRAY(REAL)), type_=Float).label(
+                "meaning"
+            ),
+        )
+        .select_from(
+            agents.join(
+                agent_versions,
+                and_(
+                    agent_versions.c.agent_id == agents.c.id,
+                    agent_versions.c.version == agents.c.published_version,
+                ),
+            ).outerjoin(
+                agent_index,
+                and_(
+                    agent_index.c.agent_id == agents.c.id,
+                    agent_index.c.version == agents.c.published_version,
+                    agent_index.c.model == model,
+                ),
+            )
+        )
+        .where(
+            agents.c.status == "published",
+            agents.c.id != caller,
+            (literal("agent:", Text) + agents.c.id).not_in(chain),
+        )
+        .cte("live")
+    )
+    ranked = select(
+        live,
+        func.count().over().label("total"),
+        case((live.c.words > 0, func.rank().over(order_by=live.c.words.desc()))).label("by_words"),
+        case(
+            (
+                live.c.meaning.is_not(None),
+                func.rank().over(order_by=live.c.meaning.desc().nulls_last()),
+            )
+        ).label("by_meaning"),
+    ).cte("ranked")
+    score = func.coalesce(literal(1.0) / (60 + ranked.c.by_words), 0) + func.coalesce(
+        literal(1.0) / (60 + ranked.c.by_meaning), 0
+    )
+    return (
+        select(
+            ranked.c.id,
+            ranked.c.home_channel,
+            ranked.c.description,
+            ranked.c.total,
+            ranked.c.words,
+            ranked.c.meaning,
+            score.label("score"),
+        )
+        .order_by(score.desc(), ranked.c.id)
+        .limit(limit)
+    )
+
+
+def _unindexed(model: str) -> Any:
+    """Live agents whose vector is missing or was made from another version or model."""
+    indexed = exists().where(
+        agent_index.c.agent_id == agents.c.id,
+        agent_index.c.version == agents.c.published_version,
+        agent_index.c.model == model,
+    )
+    return (
+        select(
+            agents.c.id,
+            agents.c.published_version.label("version"),
+            agent_versions.c.manifest,
+        )
+        .join(
+            agent_versions,
+            and_(
+                agent_versions.c.agent_id == agents.c.id,
+                agent_versions.c.version == agents.c.published_version,
+            ),
+        )
+        .where(agents.c.status == "published", ~indexed)
+        .limit(200)
+    )
 
 
 @dataclass(frozen=True)
@@ -126,27 +215,39 @@ async def _vector(pool: Pool, embedder: Embedder, about: str, limit: int) -> lis
     """
     if not about.strip():
         return None
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT count(*) AS n FROM agents WHERE status = 'published'")
-        live = await cur.fetchone()
-        if live is None or live["n"] <= limit + 1:
+    async with pool.begin() as conn:
+        live = await conn.scalar(
+            select(func.count()).select_from(agents).where(agents.c.status == "published")
+        )
+        if (live or 0) <= limit + 1:
             return None  # the whole directory is shown anyway
-        cur = await conn.execute(_UNINDEXED, (embedder.name,))
-        new = await cur.fetchall()
+        new = await fetch_all(conn, _unindexed(embedder.name))
     try:
         vectors = await embedder.embed([*(found_by(a["id"], a["manifest"]) for a in new), about])
     except Exception:  # noqa: BLE001 - finding an agent must not fail a run
         log.warning("embedding failed; the directory is matched by words only", exc_info=True)
         return None
-    async with pool.connection() as conn:
-        for agent, vector in zip(new, vectors, strict=False):
-            await conn.execute(
-                "INSERT INTO agent_index (agent_id, version, model, embedding) "
-                "VALUES (%s, %s, %s, %s) ON CONFLICT (agent_id) DO UPDATE SET "
-                "version = EXCLUDED.version, model = EXCLUDED.model, "
-                "embedding = EXCLUDED.embedding",
-                (agent["id"], agent["version"], embedder.name, vector),
-            )
+    rows = [
+        {
+            "agent_id": agent["id"],
+            "version": agent["version"],
+            "model": embedder.name,
+            "embedding": vector,
+        }
+        for agent, vector in zip(new, vectors, strict=False)
+    ]
+    if rows:
+        index = insert(agent_index)
+        index = index.on_conflict_do_update(
+            index_elements=[agent_index.c.agent_id],
+            set_={
+                "version": index.excluded.version,
+                "model": index.excluded.model,
+                "embedding": index.excluded.embedding,
+            },
+        )
+        async with pool.begin() as conn:
+            await conn.execute(index, rows)
     return vectors[-1]
 
 
@@ -157,32 +258,30 @@ async def directory(
     *,
     limit: int = SHOWN,
     embedder: Embedder | None = None,
-) -> tuple[list[DictRow], int]:
+) -> tuple[list[Row], int]:
     """The live agents this run could consult, best match for ``about`` first (then by
     name), and how many there are in all. Never the agent itself or one that is waiting on
     it: those could not be consulted anyway."""
     vector = await _vector(pool, embedder, about, limit) if embedder else None
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            _DIRECTORY,
-            {
-                "about": about[:2000],
-                "vector": vector,
-                "model": embedder.name if embedder else "",
-                "self": run["agent_id"],
-                "chain": list(run["actor_chain"]),
-                "limit": limit,
-            },
-        )
-        rows = await cur.fetchall()
+    stmt = _directory(
+        about[:2000],
+        vector,
+        embedder.name if embedder else "",
+        run["agent_id"],
+        list(run["actor_chain"]),
+        limit,
+    )
+    async with pool.begin() as conn:
+        rows = await fetch_all(conn, stmt)
     return rows, (rows[0]["total"] if rows else 0)
 
 
 async def search(pool: Pool, run_id: UUID, query: str, embedder: Embedder | None) -> str:
     """What ``agents.find`` returns: the agents that match, as a result the model reads."""
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT agent_id, actor_chain FROM runs WHERE id = %s", (run_id,))
-        run = await cur.fetchone()
+    async with pool.begin() as conn:
+        run = await fetch_one(
+            conn, select(runs.c.agent_id, runs.c.actor_chain).where(runs.c.id == run_id)
+        )
     assert run is not None
     rows, total = await directory(pool, run, query, embedder=embedder)
     matches = [
@@ -200,7 +299,7 @@ async def search(pool: Pool, run_id: UUID, query: str, embedder: Embedder | None
 
 
 async def _decide(
-    conn: AsyncConnection[DictRow],
+    conn: Conn,
     engine: PolicyEngine,
     run: Mapping[str, Any],
     action: str,
@@ -259,9 +358,9 @@ async def _decide(
 
 
 async def find(
-    conn: AsyncConnection[DictRow],
+    conn: Conn,
     engine: PolicyEngine,
-    run: DictRow,
+    run: Row,
     *,
     active: bool,
     call_id: str,
@@ -275,9 +374,9 @@ async def find(
 
 
 async def delegate(
-    conn: AsyncConnection[DictRow],
+    conn: Conn,
     engine: PolicyEngine,
-    run: DictRow,
+    run: Row,
     *,
     active: bool,
     call_id: str,
@@ -287,22 +386,20 @@ async def delegate(
     callee_id = str(arguments.get("agent", "")).lstrip("@").strip()
     question = str(arguments.get("question", "")).strip()
     event_key = f"ask:{run['id']}:{call_id}"
-    cur = await conn.execute("SELECT id FROM runs WHERE event_key = %s", (event_key,))
-    if existing := await cur.fetchone():
-        return Delegated(str(existing["id"]), callee_id)  # asked already; still waiting
+    existing = await conn.scalar(select(runs.c.id).where(runs.c.event_key == event_key))
+    if existing is not None:
+        return Delegated(str(existing), callee_id)  # asked already; still waiting
     if not question:
         return "agents.ask needs a question"
 
-    cur = await conn.execute(
-        "SELECT status, published_version FROM agents WHERE id = %s", (callee_id,)
+    callee = await fetch_one(
+        conn,
+        select(agents.c.status, agents.c.published_version).where(agents.c.id == callee_id),
     )
-    callee = await cur.fetchone()
     root = run["venue"].get("root_run") or str(run["id"])
-    cur = await conn.execute(
-        "SELECT count(*) AS n FROM runs WHERE venue->>'root_run' = %s", (root,)
+    used = await conn.scalar(
+        select(func.count()).select_from(runs).where(runs.c.venue["root_run"].astext == root)
     )
-    used = await cur.fetchone()
-    assert used is not None
     chain = [f"agent:{run['agent_id']}", *run["actor_chain"]]
     decision, decision_id = await _decide(
         conn,
@@ -316,7 +413,7 @@ async def delegate(
             "callee_active": bool(callee) and callee["status"] == "published",
             "delegation_depth": len(run["actor_chain"]),
             "delegation_cycle": f"agent:{callee_id}" in chain,
-            "delegations_used": used["n"],
+            "delegations_used": used or 0,
         },
         detail={"callee": callee_id},
     )
@@ -335,39 +432,36 @@ async def delegate(
         "root_run": root,
         "decision_id": str(decision_id),
     }
-    cur = await conn.execute(
-        "INSERT INTO runs (agent_id, agent_version, event_key, principal, actor_chain, venue, "
-        "input, trace_context) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
-        (
-            callee_id,
-            callee["published_version"],
-            event_key,
-            run["principal"],  # still the person: the callee acts for them, not for the caller
-            chain,
-            Jsonb(venue),
-            Jsonb({"text": question, "asked_by": run["agent_id"]}),
-            Jsonb(telemetry.carrier()),
-        ),
+    child = await conn.scalar(
+        runs.insert()
+        .values(
+            agent_id=callee_id,
+            agent_version=callee["published_version"],
+            event_key=event_key,
+            principal=run["principal"],  # still the person: the callee acts for them
+            actor_chain=chain,
+            venue=venue,
+            input={"text": question, "asked_by": run["agent_id"]},
+            trace_context=telemetry.carrier(),
+        )
+        .returning(runs.c.id)
     )
-    child = await cur.fetchone()
     assert child is not None
-    return Delegated(str(child["id"]), callee_id)
+    return Delegated(str(child), callee_id)
 
 
 async def complete(
-    pool: Pool, run: DictRow, answer: str, *, ok: bool, usage: Mapping[str, Any], worker: str
+    pool: Pool, run: Row, answer: str, *, ok: bool, usage: Mapping[str, Any], worker: str
 ) -> None:
     """A consulted agent is done: hand its answer to the run that asked, and wake that run."""
     venue = run["venue"]
     parent = UUID(venue["parent_run"])
-    async with pool.connection() as conn, conn.transaction():
-        await conn.execute("SELECT 1 FROM runs WHERE id = %s FOR UPDATE", (parent,))
-        cur = await conn.execute(
-            f"SELECT {RESTRICTED_RUN} AS restricted FROM runs r WHERE r.id = %s",  # noqa: S608
-            (run["id"],),
+    async with pool.begin() as conn:
+        await conn.execute(select(runs.c.id).where(runs.c.id == parent).with_for_update())
+        read_restricted = await conn.scalar(
+            select(restricted_run(runs)).where(runs.c.id == run["id"])
         )
-        row = await cur.fetchone()
-        restricted = bool(row and row["restricted"]) and ok
+        restricted = bool(read_restricted) and ok
         agent, said = run["agent_id"], answer.strip()
         asks_back = ok and said.upper().startswith(QUESTION)
         reply = (
@@ -387,21 +481,29 @@ async def complete(
         )
         result = {"text": text, "is_error": not ok, "restricted": restricted}
         await conn.execute(
-            "UPDATE runs SET state = %s, error = %s, usage = %s, finished_at = now(), "
-            "locked_by = NULL, locked_until = NULL WHERE id = %s AND locked_by = %s",
-            (
-                "done" if ok else "failed",
-                None if ok else answer[:500],
-                Jsonb(dict(usage)),
-                run["id"],
-                worker,
-            ),
+            update(runs)
+            .where(runs.c.id == run["id"], runs.c.locked_by == worker)
+            .values(
+                state="done" if ok else "failed",
+                error=None if ok else answer[:500],
+                usage=dict(usage),
+                finished_at=func.now(),
+                locked_by=None,
+                locked_until=None,
+            )
+        )
+        ledger = insert(actions).values(
+            run_id=parent,
+            call_id=venue["parent_call"],
+            action=ASK,
+            decision_id=UUID(venue["decision_id"]),
+            result=result,
         )
         await conn.execute(
-            "INSERT INTO actions (run_id, call_id, action, decision_id, result) "
-            "VALUES (%s, %s, %s, %s, %s) "
-            "ON CONFLICT (run_id, call_id) DO UPDATE SET result = EXCLUDED.result",
-            (parent, venue["parent_call"], ASK, venue["decision_id"], Jsonb(result)),
+            ledger.on_conflict_do_update(
+                index_elements=[actions.c.run_id, actions.c.call_id],
+                set_={"result": ledger.excluded.result},
+            )
         )
         await audit.append(
             conn,
@@ -420,7 +522,7 @@ async def complete(
             },
         )
         await conn.execute(
-            "UPDATE runs SET state = 'queued', attempts = 0 "
-            "WHERE id = %s AND state = 'waiting_agent'",
-            (parent,),
+            update(runs)
+            .where(runs.c.id == parent, runs.c.state == "waiting_agent")
+            .values(state="queued", attempts=0)
         )

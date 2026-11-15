@@ -3,7 +3,9 @@
 from typing import Any, cast
 from uuid import UUID
 
-from psycopg.types.json import Jsonb
+from records import add_grant, add_source, execute, query_one
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 
 from coworkers import worker
 from coworkers.agent.gateway import ActionGateway
@@ -11,18 +13,19 @@ from coworkers.config import Settings, get_settings
 from coworkers.model import ScriptedModel, Turn
 from coworkers.store import queue
 from coworkers.store.db import Pool
+from coworkers.store.tables import agent_versions, outbox, run_steps, runs
 
 MANIFEST = {"id": "eng-oncall", "home_channel": "team-eng-sre-core", "instructions": "Help."}
 NO_GATEWAY = ActionGateway(cast(Any, None), cast(Any, None))  # these runs take no action
 
 
 async def queued(pool: Pool) -> UUID:
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-            "VALUES ('eng-oncall', 1, %s, 'ada') ON CONFLICT DO NOTHING",
-            (Jsonb(MANIFEST),),
-        )
+    await execute(
+        pool,
+        insert(agent_versions)
+        .values(agent_id="eng-oncall", version=1, manifest=MANIFEST, created_by="ada")
+        .on_conflict_do_nothing(),
+    )
     run_id = await queue.enqueue(
         pool,
         agent_id="eng-oncall",
@@ -37,13 +40,19 @@ async def queued(pool: Pool) -> UUID:
 
 
 async def state(pool: Pool) -> dict[str, Any]:
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT r.state, r.error, (SELECT count(*) FROM run_steps s WHERE s.run_id = r.id) "
-            "AS steps, ARRAY(SELECT o.payload->>'text' FROM outbox o WHERE o.run_id = r.id "
-            "ORDER BY o.id) AS replies FROM runs r"
-        )
-        row = await cur.fetchone()
+    steps = select(func.count()).where(run_steps.c.run_id == runs.c.id).scalar_subquery()
+    replies = (
+        select(outbox.c.payload["text"].astext)
+        .where(outbox.c.run_id == runs.c.id)
+        .order_by(outbox.c.id)
+        .scalar_subquery()
+    )
+    row = await query_one(
+        pool,
+        select(
+            runs.c.state, runs.c.error, steps.label("steps"), func.array(replies).label("replies")
+        ),
+    )
     assert row is not None
     return row
 
@@ -119,15 +128,8 @@ def test_an_agent_runs_on_the_model_its_team_chose_from_what_the_platform_offers
 async def test_the_model_is_not_offered_tools_its_team_turned_off(pool: Pool) -> None:
     await queued(pool)
     tools = [{"name": name, "description": name, "parameters": {}} for name in ("search", "read")]
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest) VALUES ('wiki', 'team-it', %s)",
-            (Jsonb({"tools": tools, "read_actions": ["search", "read"]}),),
-        )
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "VALUES ('eng-oncall', 'wiki', 'ada', 'casey')"
-        )
+    await add_source(pool, "wiki", {"tools": tools, "read_actions": ["search", "read"]})
+    await add_grant(pool, "wiki", requested_by="ada", approved_by="casey")
     run = await queue.claim(pool, worker=worker.WORKER, lease_seconds=60)
     assert run is not None
 

@@ -22,11 +22,12 @@ import time
 from typing import Any
 from uuid import uuid4
 
-import psycopg
-from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from sqlalchemy import Float, cast, create_engine, delete, extract, func, select
+from sqlalchemy.dialects.postgresql import insert
 
 from coworkers.config import get_settings
+from coworkers.store.db import driver_url
+from coworkers.store.tables import agents, outbox, runs
 
 QUESTION = "who owns billing?"
 
@@ -43,47 +44,58 @@ def main() -> None:
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
 
-    db: Any = psycopg.connect(get_settings().secret("database_url"), autocommit=True)
-    db.row_factory = dict_row
+    engine = create_engine(
+        driver_url(get_settings().secret("database_url")), isolation_level="AUTOCOMMIT"
+    )
     batch = uuid4().hex[:8]
-    version = db.execute("SELECT published_version FROM agents WHERE id = 'eng-oncall'").fetchone()[
-        "published_version"
-    ]
-    venue = Jsonb({"surface": "bench", "restricted": False, "batch": batch})
-    with db.cursor() as cur:
-        cur.executemany(
-            "INSERT INTO runs (agent_id, agent_version, event_key, principal, venue, input) "
-            "VALUES ('eng-oncall', %s, %s, 'lee.kowalski', %s, %s)",
+    in_batch = runs.c.venue["batch"].astext == batch
+
+    def seconds(value: Any) -> Any:
+        return cast(extract("epoch", value), Float)
+
+    with engine.connect() as db:
+        version = db.scalar(select(agents.c.published_version).where(agents.c.id == "eng-oncall"))
+        venue = {"surface": "bench", "restricted": False, "batch": batch}
+        db.execute(
+            insert(runs),
             [
-                (version, f"bench:{batch}:{n}", venue, Jsonb({"text": QUESTION}))
+                {
+                    "agent_id": "eng-oncall",
+                    "agent_version": version,
+                    "event_key": f"bench:{batch}:{n}",
+                    "principal": "lee.kowalski",
+                    "venue": venue,
+                    "input": {"text": QUESTION},
+                }
                 for n in range(args.runs)
             ],
         )
-    started = time.monotonic()
-    while time.monotonic() - started < args.timeout:
-        left = db.execute(
-            "SELECT count(*) AS n FROM runs WHERE venue->>'batch' = %s "
-            "AND state NOT IN ('done', 'failed')",
-            (batch,),
-        ).fetchone()["n"]
-        if left == 0:
-            break
-        time.sleep(0.5)
+        unfinished = (
+            select(func.count())
+            .select_from(runs)
+            .where(in_batch, runs.c.state.not_in(("done", "failed")))
+        )
+        started = time.monotonic()
+        while time.monotonic() - started < args.timeout:
+            if db.scalar(unfinished) == 0:
+                break
+            time.sleep(0.5)
 
-    rows = db.execute(
-        "SELECT state, extract(epoch FROM started_at - created_at)::float8 AS waited, "
-        "extract(epoch FROM finished_at - started_at)::float8 AS worked, "
-        "extract(epoch FROM finished_at)::float8 AS finished, "
-        "extract(epoch FROM created_at)::float8 AS created "
-        "FROM runs WHERE venue->>'batch' = %s AND finished_at IS NOT NULL",
-        (batch,),
-    ).fetchall()
-    answered = db.execute(
-        "SELECT count(*) AS n FROM outbox o JOIN runs r ON r.id = o.run_id "
-        "WHERE r.venue->>'batch' = %s AND o.payload->>'text' LIKE '%%team-eng-billing%%'",
-        (batch,),
-    ).fetchone()["n"]
-    db.execute("DELETE FROM runs WHERE venue->>'batch' = %s", (batch,))
+        timings = select(
+            runs.c.state,
+            seconds(runs.c.started_at - runs.c.created_at).label("waited"),
+            seconds(runs.c.finished_at - runs.c.started_at).label("worked"),
+            seconds(runs.c.finished_at).label("finished"),
+            seconds(runs.c.created_at).label("created"),
+        ).where(in_batch, runs.c.finished_at.is_not(None))
+        rows = [dict(r) for r in db.execute(timings).mappings()]
+        answered = db.scalar(
+            select(func.count())
+            .select_from(outbox.join(runs, runs.c.id == outbox.c.run_id))
+            .where(in_batch, outbox.c.payload["text"].astext.contains("team-eng-billing"))
+        )
+        db.execute(delete(runs).where(in_batch))
+    engine.dispose()
 
     done = [r for r in rows if r["state"] == "done"]
     wall = max(r["finished"] for r in rows) - min(r["created"] for r in rows) if rows else 0.0

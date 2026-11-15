@@ -17,14 +17,16 @@ import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
-from psycopg.types.json import Jsonb
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 
 from coworkers import mesh
 from coworkers.mesh import Delegated, Found
 from coworkers.model import ToolCall
 from coworkers.model.embed import Embedder
 from coworkers.store import audit
-from coworkers.store.db import Pool
+from coworkers.store.db import Pool, fetch_one
+from coworkers.store.tables import actions
 from coworkers.sts import Denied, Granted, NeedsApproval, TokenClient, args_hash
 from coworkers.telemetry import tracer
 
@@ -146,11 +148,11 @@ class ActionGateway:
         return await self._perform(run_id, call, grant)
 
     async def _recorded(self, run_id: UUID, call_id: str) -> Result | None:
-        async with self._pool.connection() as conn:
-            cur = await conn.execute(
-                "SELECT result FROM actions WHERE run_id = %s AND call_id = %s", (run_id, call_id)
-            )
-            row = await cur.fetchone()
+        stmt = select(actions.c.result).where(
+            actions.c.run_id == run_id, actions.c.call_id == call_id
+        )
+        async with self._pool.begin() as conn:
+            row = await fetch_one(conn, stmt)
         if row is None:
             return None
         if row["result"] is None:
@@ -167,11 +169,14 @@ class ActionGateway:
     async def _perform(self, run_id: UUID, call: ToolCall, grant: Granted) -> Result:
         if not grant.read_only:
             # Writes are recorded before they happen; reads are safe to repeat.
-            async with self._pool.connection() as conn:
+            async with self._pool.begin() as conn:
                 await conn.execute(
-                    "INSERT INTO actions (run_id, call_id, action, decision_id) "
-                    "VALUES (%s, %s, %s, %s)",
-                    (run_id, call.id, call.name, grant.decision_id),
+                    actions.insert().values(
+                        run_id=run_id,
+                        call_id=call.id,
+                        action=call.name,
+                        decision_id=UUID(grant.decision_id),
+                    )
                 )
         try:
             text, is_error = await self._call(
@@ -196,13 +201,19 @@ class ActionGateway:
         """Keep the result in the run's ledger, with who may see it, and note it in the log."""
         restricted = is_restricted(text, is_error)
         result = {"text": text, "is_error": is_error, "restricted": restricted}
-        async with self._pool.connection() as conn, conn.transaction():
-            await conn.execute(
-                "INSERT INTO actions (run_id, call_id, action, decision_id, result) "
-                "VALUES (%s, %s, %s, %s, %s) "
-                "ON CONFLICT (run_id, call_id) DO UPDATE SET result = EXCLUDED.result",
-                (run_id, call.id, call.name, decision_id, Jsonb(result)),
-            )
+        ledger = insert(actions).values(
+            run_id=run_id,
+            call_id=call.id,
+            action=call.name,
+            decision_id=UUID(decision_id),
+            result=result,
+        )
+        ledger = ledger.on_conflict_do_update(
+            index_elements=[actions.c.run_id, actions.c.call_id],
+            set_={"result": ledger.excluded.result},
+        )
+        async with self._pool.begin() as conn:
+            await conn.execute(ledger)
             await audit.append(
                 conn,
                 "action.executed",

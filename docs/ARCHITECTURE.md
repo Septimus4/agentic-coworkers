@@ -684,6 +684,14 @@ erDiagram
                  text hash }
 ```
 
+Queries are built with SQLAlchemy Core from the table descriptions in `store/tables.py`
+([decision 0019](decisions/0019-queries-built-with-sqlalchemy-core.md)); `schema.sql` creates
+and migrates the tables, and a test compares the two against the live database. Each change
+is one explicit transaction (`pool.begin()`), so a state change and its audit event commit
+together. Shared conditions are functions rather than pasted SQL: `audience.restricted(r)`
+decides who may hear a run's answer wherever that is asked, and `tables.live_grant()` which
+grants are in force.
+
 ## Policy
 
 Policies are Cedar files in [`policies/`](../policies). `forbid` always beats `permit`, which
@@ -785,6 +793,7 @@ the tools of sources they hold a live grant for.
 |---|---|
 | Policy engine, token service, audit chain | Built, tested |
 | Postgres queue with leases, suspend and resume | Built, tested |
+| Data access: every query built with SQLAlchemy Core, table descriptions checked against the live schema | Built, tested (`tests/test_tables.py` and every database test) |
 | Connectors: code, tickets, wiki | Built, tested against the live stack |
 | Agent loop, action gateway, idempotent writes | Built, tested |
 | Mattermost surface: mention, DM, restricted-channel refusal, only the listed channels | Built; mention path covered by `scripts/smoke.py`, refusals tested and verified by hand |

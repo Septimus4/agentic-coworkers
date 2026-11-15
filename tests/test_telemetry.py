@@ -10,7 +10,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from psycopg.types.json import Jsonb
+from records import add_grant, add_source, add_version
 
 from coworkers import telemetry, worker
 from coworkers.agent.gateway import ActionGateway
@@ -64,20 +64,9 @@ async def test_one_request_is_one_trace_without_content(
         "read_actions": ["search"],
         "tools": [{"name": "search", "description": "Search tickets", "parameters": {}}],
     }
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest) VALUES ('tickets', 'team-it', %s)",
-            (Jsonb(manifest),),
-        )
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "VALUES ('eng-oncall', 'tickets', 'lee.kowalski', 'sam.owner')"
-        )
-        await conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-            "VALUES ('eng-oncall', 1, %s, 'lee.kowalski')",
-            (Jsonb({"id": "eng-oncall", "home_channel": "team-eng-sre-core"}),),
-        )
+    await add_source(pool, "tickets", manifest)
+    await add_grant(pool, "tickets")
+    await add_version(pool, {"id": "eng-oncall", "home_channel": "team-eng-sre-core"})
 
     # The surface: a span, and its context stored with the run.
     with telemetry.tracer.start_as_current_span("mattermost.message"):

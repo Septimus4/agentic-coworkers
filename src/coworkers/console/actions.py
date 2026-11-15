@@ -8,6 +8,7 @@ then redirects back with a one-line notice.
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -15,7 +16,8 @@ from uuid import UUID, uuid4
 import yaml
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
-from psycopg.types.json import Jsonb
+from sqlalchemy import Text, case, exists, func, literal, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from coworkers import approvals, checks, telemetry
 from coworkers.config import get_settings
@@ -26,6 +28,8 @@ from coworkers.console.views import fetch, load_agent, one, page, pool_of, templ
 from coworkers.policy import team
 from coworkers.skills import as_lines, parse_lines, slug
 from coworkers.store import audit, queue
+from coworkers.store import tables as t
+from coworkers.store.db import fetch_one
 
 router = APIRouter()
 
@@ -80,16 +84,25 @@ async def request_grant(
 
 
 async def _request_grant(pool: Any, user: User, agent_id: str, source_id: str, note: str) -> None:
-    await one(pool, "SELECT id FROM sources WHERE id = %s", source_id)
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, note) "
-            "SELECT %s, %s, %s, %s WHERE NOT EXISTS (SELECT 1 FROM grants WHERE agent_id = %s "
-            "AND source_id = %s AND action IS NULL AND revoked_at IS NULL "
-            "AND (expires_at IS NULL OR expires_at > now())) RETURNING id",
-            (agent_id, source_id, user.username, note.strip()[:500], agent_id, source_id),
-        )
-        row = await cur.fetchone()
+    await one(pool, select(t.sources.c.id).where(t.sources.c.id == source_id))
+    g = t.grants
+    open_already = exists().where(
+        g.c.agent_id == agent_id,
+        g.c.source_id == source_id,
+        g.c.action.is_(None),
+        g.c.revoked_at.is_(None),
+        or_(g.c.expires_at.is_(None), g.c.expires_at > func.now()),
+    )
+    asked = select(
+        *(literal(v, Text) for v in (agent_id, source_id, user.username, note.strip()[:500]))
+    ).where(~open_already)
+    request_it = (
+        g.insert()
+        .from_select(["agent_id", "source_id", "requested_by", "note"], asked)
+        .returning(g.c.id)
+    )
+    async with pool.begin() as conn:
+        row = await fetch_one(conn, request_it)
         if row:
             await audit.append(
                 conn,
@@ -103,9 +116,9 @@ async def _request_grant(pool: Any, user: User, agent_id: str, source_id: str, n
 async def _grant(
     pool: Any, grant_id: UUID
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    grant = await one(pool, "SELECT * FROM grants WHERE id = %s", grant_id)
-    source = await one(pool, "SELECT * FROM sources WHERE id = %s", grant["source_id"])
-    agent = await one(pool, "SELECT * FROM agents WHERE id = %s", grant["agent_id"])
+    grant = await one(pool, select(t.grants).where(t.grants.c.id == grant_id))
+    source = await one(pool, select(t.sources).where(t.sources.c.id == grant["source_id"]))
+    agent = await one(pool, select(t.agents).where(t.agents.c.id == grant["agent_id"]))
     return grant, source, agent
 
 
@@ -126,21 +139,20 @@ async def decide_grant(
     )
     if days not in GRANT_DAYS:
         raise HTTPException(400, "Unknown duration")
-    async with pool.connection() as conn, conn.transaction():
+    g = t.grants
+    undecided = update(g).where(g.c.id == grant_id, g.c.approved_by.is_(None))
+    async with pool.begin() as conn:
         if choice == "approve":
             # Access always expires; renewing it is a decision someone makes again.
             await conn.execute(
-                "UPDATE grants SET approved_by = %s, decided_at = now(), "
-                "expires_at = now() + make_interval(days => %s) WHERE id = %s "
-                "AND approved_by IS NULL AND revoked_at IS NULL",
-                (user.username, days, grant_id),
+                undecided.where(g.c.revoked_at.is_(None)).values(
+                    approved_by=user.username,
+                    decided_at=func.now(),
+                    expires_at=func.now() + timedelta(days=days),
+                )
             )
         else:
-            await conn.execute(
-                "UPDATE grants SET revoked_at = now(), decided_at = now() WHERE id = %s "
-                "AND approved_by IS NULL",
-                (grant_id,),
-            )
+            await conn.execute(undecided.values(revoked_at=func.now(), decided_at=func.now()))
         await audit.append(
             conn,
             f"grant.{'approved' if choice == 'approve' else 'declined'}",
@@ -168,10 +180,12 @@ async def revoke_grant(request: Request, user: Actor, grant_id: UUID) -> Respons
         access.can_revoke_grant(user, agent, source, grant),
         "Access can be ended by the agent's team, the source's owners or a platform admin.",
     )
-    async with pool.connection() as conn, conn.transaction():
+    g = t.grants
+    async with pool.begin() as conn:
         await conn.execute(
-            "UPDATE grants SET revoked_at = now() WHERE id = %s AND revoked_at IS NULL",
-            (grant_id,),
+            update(g)
+            .where(g.c.id == grant_id, g.c.revoked_at.is_(None))
+            .values(revoked_at=func.now())
         )
         await audit.append(
             conn,
@@ -182,6 +196,16 @@ async def revoke_grant(request: Request, user: Actor, grant_id: UUID) -> Respons
         )
     what = grant["action"] or source["id"]
     return back(request, f"/agents/{grant['agent_id']}", f"Ended access to {what}.")
+
+
+def _latest_version(agent_id: str) -> Any:
+    v = t.agent_versions
+    return select(v).where(v.c.agent_id == agent_id).order_by(v.c.version.desc()).limit(1)
+
+
+def _version(agent_id: str, version: int) -> Any:
+    v = t.agent_versions
+    return select(v.c.manifest).where(v.c.agent_id == agent_id, v.c.version == version)
 
 
 # --- Agents: create, change, approve, suspend -----------------------------------------------------
@@ -195,7 +219,10 @@ def _lines(value: str) -> list[str]:
 
 @router.get("/agents/new/start")
 async def new_agent(request: Request, user: Viewer) -> Response:
-    sources = await fetch(pool_of(request), "SELECT id, owner, manifest FROM sources ORDER BY id")
+    s = t.sources
+    sources = await fetch(
+        pool_of(request), select(s.c.id, s.c.owner, s.c.manifest).order_by(s.c.id)
+    )
     return await page(request, user, "agent_new.html", agent_templates=TEMPLATES, sources=sources)
 
 
@@ -231,19 +258,20 @@ async def create_agent(
         "skills": [{"id": slug(s["label"]), **s} for s in chosen.get("skills", [])],
         "checks": chosen.get("checks", []),
     }
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(
-            "INSERT INTO agents (id, home_channel, sponsor) VALUES (%s, %s, %s) "
-            "ON CONFLICT (id) DO NOTHING RETURNING id",
-            (agent_id, team, user.username),
-        )
-        if await cur.fetchone() is None:
+    claim_name = (
+        insert(t.agents)
+        .values(id=agent_id, home_channel=team, sponsor=user.username)
+        .on_conflict_do_nothing(index_elements=[t.agents.c.id])
+        .returning(t.agents.c.id)
+    )
+    async with pool.begin() as conn:
+        if await conn.scalar(claim_name) is None:
             request.session["flash"] = f"The name {agent_id} is taken."
             return RedirectResponse("/agents/new/start", status_code=303)
         await conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-            "VALUES (%s, 1, %s, %s)",
-            (agent_id, Jsonb(manifest), user.username),
+            t.agent_versions.insert().values(
+                agent_id=agent_id, version=1, manifest=manifest, created_by=user.username
+            )
         )
         await audit.append(
             conn,
@@ -268,17 +296,17 @@ async def edit_agent(request: Request, user: Viewer, agent_id: str) -> Response:
     pool = pool_of(request)
     agent = await load_agent(pool, user, agent_id)
     require(access.can_edit_agent(user, agent), "Only the agent's team can change it.")
-    latest = await one(
-        pool,
-        "SELECT * FROM agent_versions WHERE agent_id = %s ORDER BY version DESC LIMIT 1",
-        agent_id,
+    latest = await one(pool, _latest_version(agent_id))
+    g, src = t.grants, t.sources
+    asked_or_held = exists().where(
+        g.c.source_id == src.c.id,
+        g.c.agent_id == agent_id,
+        g.c.action.is_(None),
+        g.c.revoked_at.is_(None),
+        or_(g.c.expires_at.is_(None), g.c.expires_at > func.now()),
     )
     sources = await fetch(
-        pool,
-        "SELECT s.id, s.manifest FROM sources s WHERE EXISTS (SELECT 1 FROM grants g WHERE "
-        "g.source_id = s.id AND g.agent_id = %s AND g.action IS NULL AND g.revoked_at IS NULL "
-        "AND (g.expires_at IS NULL OR g.expires_at > now())) ORDER BY s.id",
-        agent_id,
+        pool, select(src.c.id, src.c.manifest).where(asked_or_held).order_by(src.c.id)
     )
     settings = get_settings()
     return await page(
@@ -334,13 +362,8 @@ async def create_version(
             }
         }
     )
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(
-            "SELECT version, manifest FROM agent_versions WHERE agent_id = %s "
-            "ORDER BY version DESC LIMIT 1 FOR UPDATE",
-            (agent_id,),
-        )
-        latest = await cur.fetchone()
+    async with pool.begin() as conn:
+        latest = await fetch_one(conn, _latest_version(agent_id).with_for_update())
         assert latest is not None
         manifest = {
             **latest["manifest"],
@@ -359,9 +382,9 @@ async def create_version(
         version = latest["version"] + 1
         # Versions are immutable: a change is always a new one, and the old ones stay.
         await conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-            "VALUES (%s, %s, %s, %s)",
-            (agent_id, version, Jsonb(manifest), user.username),
+            t.agent_versions.insert().values(
+                agent_id=agent_id, version=version, manifest=manifest, created_by=user.username
+            )
         )
         await audit.append(
             conn,
@@ -381,13 +404,8 @@ async def create_version(
 async def approve_version(request: Request, user: Actor, agent_id: str, version: int) -> Response:
     pool = pool_of(request)
     agent = await load_agent(pool, user, agent_id)
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(
-            "SELECT * FROM agent_versions WHERE agent_id = %s ORDER BY version DESC LIMIT 1 "
-            "FOR UPDATE",
-            (agent_id,),
-        )
-        latest = await cur.fetchone()
+    async with pool.begin() as conn:
+        latest = await fetch_one(conn, _latest_version(agent_id).with_for_update())
         assert latest is not None
         if latest["version"] != version:
             return back(request, f"/agents/{agent_id}", "A newer version exists; review that one.")
@@ -397,16 +415,20 @@ async def approve_version(request: Request, user: Actor, agent_id: str, version:
         )
         report = await checks.report(pool, agent_id, version, latest["manifest"])
         require(report.passed, "A version is published only when its checks have passed.")
+        v, a = t.agent_versions, t.agents
         await conn.execute(
-            "UPDATE agent_versions SET approved_by = %s, approved_at = now() "
-            "WHERE agent_id = %s AND version = %s",
-            (user.username, agent_id, version),
+            update(v)
+            .where(v.c.agent_id == agent_id, v.c.version == version)
+            .values(approved_by=user.username, approved_at=func.now())
         )
         # Approval publishes. A suspended agent stays suspended until someone resumes it.
         await conn.execute(
-            "UPDATE agents SET published_version = %s, "
-            "status = CASE WHEN status = 'draft' THEN 'published' ELSE status END WHERE id = %s",
-            (version, agent_id),
+            update(a)
+            .where(a.c.id == agent_id)
+            .values(
+                published_version=version,
+                status=case((a.c.status == "draft", "published"), else_=a.c.status),
+            )
         )
         await audit.append(
             conn,
@@ -437,8 +459,8 @@ async def set_status(
     else:
         require(agent["status"] == "suspended", "Only a suspended agent can be resumed.")
         require(access.can_resume_agent(user, agent), "Not allowed to resume this agent.")
-    async with pool.connection() as conn, conn.transaction():
-        await conn.execute("UPDATE agents SET status = %s WHERE id = %s", (to, agent_id))
+    async with pool.begin() as conn:
+        await conn.execute(update(t.agents).where(t.agents.c.id == agent_id).values(status=to))
         await audit.append(
             conn,
             "agent.suspended" if to == "suspended" else "agent.resumed",
@@ -463,19 +485,14 @@ async def run_checks(request: Request, user: Actor, agent_id: str, version: int)
     pool = pool_of(request)
     agent = await load_agent(pool, user, agent_id)
     require(access.can_edit_agent(user, agent), "Only the agent's team can run its checks.")
-    found = await one(
-        pool,
-        "SELECT manifest FROM agent_versions WHERE agent_id = %s AND version = %s",
-        agent_id,
-        version,
-    )
+    found = await one(pool, _version(agent_id, version))
     manifest = found["manifest"]
     # One set at a time: each check costs model calls, and a second click adds nothing.
     if not (await checks.report(pool, agent_id, version, manifest)).running:
         count = await checks.start(
             pool, agent_id=agent_id, version=version, manifest=manifest, user=user.username
         )
-        async with pool.connection() as conn, conn.transaction():
+        async with pool.begin() as conn:
             await audit.append(
                 conn,
                 "checks.started",
@@ -506,12 +523,7 @@ async def sandbox(
     pool = pool_of(request)
     agent = await load_agent(pool, user, agent_id)
     require(access.can_edit_agent(user, agent), "Only the agent's team can try a draft.")
-    await one(
-        pool,
-        "SELECT 1 AS ok FROM agent_versions WHERE agent_id = %s AND version = %s",
-        agent_id,
-        version,
-    )
+    await one(pool, _version(agent_id, version))
     with telemetry.tracer.start_as_current_span(
         "console.sandbox",
         attributes={"gen_ai.agent.name": agent_id, "coworkers.surface": "console"},
@@ -527,7 +539,7 @@ async def sandbox(
             trace_context=telemetry.carrier(),
         )
         span.set_attribute("coworkers.run.id", str(run_id))
-    row = await one(pool, "SELECT * FROM runs WHERE id = %s", run_id)
+    row = await one(pool, select(t.runs).where(t.runs.c.id == run_id))
     return templates.TemplateResponse(
         request, "_sandbox_run.html", {"run": row, "answers": [], "events": []}
     )

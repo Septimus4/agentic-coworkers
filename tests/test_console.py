@@ -1,6 +1,7 @@
 """The console enforces who may do what: teams, separation of duties, and who sees content."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -8,13 +9,15 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from joserfc.jwk import ECKey
-from psycopg.types.json import Jsonb
+from records import add_grant, add_source, add_version, execute, query_one, scalar
+from sqlalchemy import func, select, update
 
 from coworkers.api.app import app
 from coworkers.console import auth
 from coworkers.console.access import User
 from coworkers.policy import PolicyEngine
 from coworkers.store import queue
+from coworkers.store import tables as t
 from coworkers.store.db import Pool
 from coworkers.sts import Denied, Granted, TokenIssuer, TokenService
 
@@ -49,15 +52,8 @@ async def call(pool: Pool) -> AsyncIterator[Call]:
         "read_actions": ["search"],
         "tools": [{"name": "search", "description": "Search the wiki", "parameters": {}}],
     }
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, manifest, created_by, approved_by) "
-            "VALUES ('eng-oncall', 1, %s, 'ada', 'platform-bootstrap')",
-            (Jsonb(manifest),),
-        )
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest) VALUES ('wiki', %s, %s)", (IT, Jsonb(wiki))
-        )
+    await add_version(pool, manifest, created_by="ada", approved_by="platform-bootstrap")
+    await add_source(pool, "wiki", wiki, owner=IT)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://console"
@@ -76,14 +72,30 @@ async def call(pool: Pool) -> AsyncIterator[Call]:
     app.dependency_overrides.clear()
 
 
-async def scalar(pool: Pool, sql: str, *params: Any) -> Any:
-    async with pool.connection() as conn:
-        cur = await conn.execute(sql, params)  # type: ignore[arg-type]
-        row = await cur.fetchone()
-    return next(iter(row.values())) if row else None
+def status_of(agent_id: str) -> Any:
+    return select(t.agents.c.status).where(t.agents.c.id == agent_id)
 
 
-LIVE_VERSION = "SELECT published_version FROM agents WHERE id = 'eng-oncall'"
+def grant_column(name: str, grant_id: Any) -> Any:
+    return select(t.grants.c[name]).where(t.grants.c.id == grant_id)
+
+
+def decision_of(approval_id: Any) -> Any:
+    return select(t.approvals.c.decision).where(t.approvals.c.id == approval_id)
+
+
+def version_manifest(version: int) -> Any:
+    v = t.agent_versions
+    return select(v.c.manifest).where(v.c.agent_id == "eng-oncall", v.c.version == version)
+
+
+LIVE_VERSION = select(t.agents.c.published_version).where(t.agents.c.id == "eng-oncall")
+LAST_PUBLISHED = (
+    select(t.audit_events.c.detail)
+    .where(t.audit_events.c.kind == "agent.published")
+    .order_by(t.audit_events.c.seq.desc())
+    .limit(1)
+)
 NEW_VERSION = {
     "display_name": "Eng On-call",
     "description": "Finds owners.",
@@ -115,7 +127,7 @@ async def test_a_change_without_the_sessions_csrf_token_is_refused(call: Call, p
         headers={"x-csrf-token": "x"},
     )
     assert response.status_code == 403
-    assert await scalar(pool, "SELECT status FROM agents WHERE id = 'eng-oncall'") == "published"
+    assert await scalar(pool, status_of("eng-oncall")) == "published"
 
 
 # --- Rule 3: an agent is an owned, versioned artifact ---
@@ -129,9 +141,7 @@ async def test_only_the_agents_team_can_change_it(call: Call, pool: Pool) -> Non
     assert (
         await call(ADA, "POST", "/agents/eng-oncall/versions", data=NEW_VERSION)
     ).status_code == 303
-    manifest = await scalar(
-        pool, "SELECT manifest FROM agent_versions WHERE agent_id = 'eng-oncall' AND version = 2"
-    )
+    manifest = await scalar(pool, version_manifest(2))
     assert manifest["instructions"] == "Always answer in haiku."
     assert manifest["channels"] == ["eng-all", "incidents"]
     # Saved, not live: version 1 keeps running until someone else approves.
@@ -152,9 +162,7 @@ async def test_a_teams_settings_are_saved_within_what_the_platform_offers(
         "permission:tickets.delete": "whatever",
     }
     await call(ADA, "POST", "/agents/eng-oncall/versions", data=settings)
-    manifest = await scalar(
-        pool, "SELECT manifest FROM agent_versions WHERE agent_id = 'eng-oncall' AND version = 2"
-    )
+    manifest = await scalar(pool, version_manifest(2))
     assert manifest["model"] == "default"
     assert manifest["limits"] == {"max_steps": 12}
     assert manifest["permissions"] == {"tickets.comment": "allow", "wiki.search": "off"}
@@ -182,9 +190,7 @@ async def test_a_version_goes_live_only_when_a_second_team_member_approves(
         assert await scalar(pool, LIVE_VERSION) == 1
     assert (await call(DIEGO, "POST", approve)).status_code == 303
     assert await scalar(pool, LIVE_VERSION) == 2
-    event = await scalar(
-        pool, "SELECT detail FROM audit_events WHERE kind = 'agent.published' ORDER BY seq DESC"
-    )
+    event = await scalar(pool, LAST_PUBLISHED)
     assert event == {"version": 2, "author": "ada", "checks_passed": 0}
 
 
@@ -194,10 +200,13 @@ async def test_a_new_agent_is_a_draft_of_ones_own_team_invisible_to_others(
     form = {"agent_id": "sre-helper", "team": IT, "template": "knowledge", "sources": ["wiki"]}
     assert (await call(ADA, "POST", "/agents", data=form)).status_code == 403  # not her team
     assert (await call(ADA, "POST", "/agents", data={**form, "team": SRE})).status_code == 303
-    assert await scalar(pool, "SELECT status FROM agents WHERE id = 'sre-helper'") == "draft"
+    assert await scalar(pool, status_of("sre-helper")) == "draft"
     # The chosen source became a request to its owners, not access.
     assert (
-        await scalar(pool, "SELECT approved_by FROM grants WHERE agent_id = 'sre-helper'") is None
+        await scalar(
+            pool, select(t.grants.c.approved_by).where(t.grants.c.agent_id == "sre-helper")
+        )
+        is None
     )
     assert (await call(LEE, "GET", "/agents/sre-helper")).status_code == 404
     assert "sre-helper" not in (await call(LEE, "GET", "/agents")).text
@@ -215,13 +224,9 @@ async def test_suspending_is_open_to_the_team_and_admins_and_stops_every_action(
     suspend = {"to": "suspended"}
     assert (await call(LEE, "POST", "/agents/eng-oncall/status", data=suspend)).status_code == 403
     assert (await call(ADMIN, "POST", "/agents/eng-oncall/status", data=suspend)).status_code == 303
-    assert await scalar(pool, "SELECT status FROM agents WHERE id = 'eng-oncall'") == "suspended"
+    assert await scalar(pool, status_of("eng-oncall")) == "suspended"
 
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "VALUES ('eng-oncall', 'wiki', 'ada', 'casey')"
-        )
+    await add_grant(pool, "wiki", requested_by="ada", approved_by="casey")
     run_id = await start_run(pool, {"surface": "mattermost", "restricted": False})
     denied = await token_service(pool).request(run_id, "c1", "wiki.search", {"query": "vpn"})
     assert isinstance(denied, Denied) and "platform.floor.agent-not-active" in denied.reason
@@ -242,7 +247,7 @@ async def test_access_is_granted_by_the_sources_team_not_by_the_requester(
     ask = {"source_id": "wiki", "note": "runbooks live there"}
     assert (await call(LEE, "POST", "/agents/eng-oncall/grants", data=ask)).status_code == 403
     assert (await call(BOTH, "POST", "/agents/eng-oncall/grants", data=ask)).status_code == 303
-    grant_id = await scalar(pool, "SELECT id FROM grants WHERE agent_id = 'eng-oncall'")
+    grant_id = await scalar(pool, select(t.grants.c.id).where(t.grants.c.agent_id == "eng-oncall"))
     decide = f"/grants/{grant_id}/decide"
     approve = {"choice": "approve", "days": "30"}
 
@@ -250,15 +255,12 @@ async def test_access_is_granted_by_the_sources_team_not_by_the_requester(
     for not_allowed in (ADA, BOTH, ADMIN):
         assert (await call(not_allowed, "POST", decide, data=approve)).status_code == 403
     assert (await call(CASEY, "POST", decide, data={**approve, "days": "9999"})).status_code == 400
-    assert await scalar(pool, "SELECT approved_by FROM grants WHERE id = %s", grant_id) is None
+    assert await scalar(pool, grant_column("approved_by", grant_id)) is None
 
     assert (await call(CASEY, "POST", decide, data=approve)).status_code == 303
-    days = await scalar(
-        pool,
-        "SELECT round(extract(epoch FROM expires_at - now()) / 86400) FROM grants WHERE id = %s",
-        grant_id,
-    )
-    assert (await scalar(pool, "SELECT approved_by FROM grants WHERE id = %s", grant_id), days) == (
+    expires_at = await scalar(pool, grant_column("expires_at", grant_id))
+    days = round((expires_at - datetime.now(UTC)).total_seconds() / 86400)
+    assert (await scalar(pool, grant_column("approved_by", grant_id)), days) == (
         "casey",
         30,
     )
@@ -267,7 +269,7 @@ async def test_access_is_granted_by_the_sources_team_not_by_the_requester(
     # Either side can end it; someone unrelated cannot.
     assert (await call(LEE, "POST", f"/grants/{grant_id}/revoke")).status_code == 403
     assert (await call(ADA, "POST", f"/grants/{grant_id}/revoke")).status_code == 303
-    assert await scalar(pool, "SELECT revoked_at FROM grants WHERE id = %s", grant_id) is not None
+    assert await scalar(pool, grant_column("revoked_at", grant_id)) is not None
 
 
 # --- Rule 1 in the console: content follows the asker ---
@@ -278,14 +280,21 @@ async def test_a_standing_approval_can_be_taken_back_by_the_person_who_gave_it(
 ) -> None:
     grant_id = await scalar(
         pool,
-        "INSERT INTO grants (agent_id, source_id, action, requested_by, approved_by, expires_at) "
-        "VALUES ('eng-oncall', 'wiki', 'wiki.search', 'agent:eng-oncall', 'lee.kowalski', "
-        "now() + interval '30 days') RETURNING id",
+        t.grants.insert()
+        .values(
+            agent_id="eng-oncall",
+            source_id="wiki",
+            action="wiki.search",
+            requested_by="agent:eng-oncall",
+            approved_by="lee.kowalski",
+            expires_at=func.now() + timedelta(days=30),
+        )
+        .returning(t.grants.c.id),
     )
     stranger = person("sam", "team-elsewhere")
     assert (await call(stranger, "POST", f"/grants/{grant_id}/revoke")).status_code == 403
     assert (await call(LEE, "POST", f"/grants/{grant_id}/revoke")).status_code == 303
-    assert await scalar(pool, "SELECT revoked_at FROM grants WHERE id = %s", grant_id) is not None
+    assert await scalar(pool, grant_column("revoked_at", grant_id)) is not None
 
 
 async def start_run(pool: Pool, venue: dict[str, Any], *, agent: str = "eng-oncall") -> UUID:
@@ -337,26 +346,30 @@ async def test_only_the_named_approver_decides_an_action_in_the_console_too(
     call: Call, pool: Pool
 ) -> None:
     run_id = await start_run(pool, {"surface": "console", "sandbox": True, "restricted": False})
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "INSERT INTO approvals (run_id, call_id, action, arguments, args_sha256, approver) "
-            "VALUES (%s, 'c1', 'tickets.create', '{}', 'h', 'lee.kowalski') RETURNING id",
-            (run_id,),
+    approval_id = await scalar(
+        pool,
+        t.approvals.insert()
+        .values(
+            run_id=run_id,
+            call_id="c1",
+            action="tickets.create",
+            arguments={},
+            args_sha256="h",
+            approver="lee.kowalski",
         )
-        row = await cur.fetchone()
-        assert row is not None
+        .returning(t.approvals.c.id),
+    )
+    assert approval_id is not None
     await queue.suspend(pool, run_id, worker="w")
-    decide = f"/approvals/{row['id']}"
+    decide = f"/approvals/{approval_id}"
 
     assert "tickets.create" in (await call(LEE, "GET", "/waiting")).text
     assert "tickets.create" not in (await call(ADA, "GET", "/waiting")).text
     await call(ADA, "POST", decide, data={"choice": "approve"})
-    assert await scalar(pool, "SELECT decision FROM approvals WHERE id = %s", row["id"]) is None
+    assert await scalar(pool, decision_of(approval_id)) is None
     await call(LEE, "POST", decide, data={"choice": "approve"})
-    assert (
-        await scalar(pool, "SELECT decision FROM approvals WHERE id = %s", row["id"]) == "approved"
-    )
-    assert await scalar(pool, "SELECT state FROM runs WHERE id = %s", run_id) == "queued"
+    assert await scalar(pool, decision_of(approval_id)) == "approved"
+    assert await scalar(pool, select(t.runs.c.state).where(t.runs.c.id == run_id)) == "queued"
 
 
 async def test_responses_carry_a_content_security_policy(call: Call) -> None:
@@ -400,12 +413,8 @@ def token_service(pool: Pool) -> TokenService:
 async def test_a_draft_acts_only_in_the_sandbox(
     call: Call, pool: Pool, status: str, venue: dict[str, Any], allowed: bool
 ) -> None:
-    async with pool.connection() as conn:
-        await conn.execute("UPDATE agents SET status = %s WHERE id = 'eng-oncall'", (status,))
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "VALUES ('eng-oncall', 'wiki', 'ada', 'casey')"
-        )
+    await execute(pool, update(t.agents).where(t.agents.c.id == "eng-oncall").values(status=status))
+    await add_grant(pool, "wiki", requested_by="ada", approved_by="casey")
     run_id = await start_run(pool, venue)
     grant = await token_service(pool).request(run_id, "c1", "wiki.search", {"query": "vpn"})
     assert isinstance(grant, Granted if allowed else Denied)
@@ -418,9 +427,7 @@ async def test_the_sandbox_runs_a_draft_as_the_tester_and_stays_out_of_chat(
     assert (await call(LEE, "POST", "/agents/eng-oncall/sandbox", data=form)).status_code == 403
     response = await call(ADA, "POST", "/agents/eng-oncall/sandbox", data=form)
     assert response.status_code == 200 and "hx-get" in response.text  # the page polls the run
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT principal, venue FROM runs")
-        run = await cur.fetchone()
+    run = await query_one(pool, select(t.runs.c.principal, t.runs.c.venue))
     assert run is not None and run["principal"] == "ada"
     assert run["venue"] == {"surface": "console", "sandbox": True, "restricted": False}
 
@@ -433,11 +440,8 @@ APPROVE, CHECKS = "/agents/eng-oncall/versions/2/approve", "/agents/eng-oncall/v
 
 async def work_through_the_checks(pool: Pool, *, searches: bool) -> None:
     """Stand in for the worker: take each queued check run, act or not, and answer."""
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "SELECT 'eng-oncall', 'wiki', 'ada', 'casey' WHERE NOT EXISTS (SELECT 1 FROM grants)"
-        )
+    if await scalar(pool, select(func.count()).select_from(t.grants)) == 0:
+        await add_grant(pool, "wiki", requested_by="ada", approved_by="casey")
     service = token_service(pool)
     while run := await queue.claim(pool, worker="w", lease_seconds=60):
         if searches:
@@ -458,7 +462,7 @@ async def test_a_version_is_published_only_when_its_checks_pass(call: Call, pool
     assert (await call(ADA, "POST", CHECKS)).status_code == 200
     assert (await call(DIEGO, "POST", APPROVE)).status_code == 403  # still running
     await call(DIEGO, "POST", CHECKS)  # a second click while they run starts nothing
-    assert await scalar(pool, "SELECT count(*) FROM runs WHERE venue ? 'check'") == 1
+    assert await scalar(pool, select(func.count()).where(t.runs.c.venue.has_key("check"))) == 1
     await work_through_the_checks(pool, searches=False)
     assert (await call(DIEGO, "POST", APPROVE)).status_code == 403  # ran, and failed
     assert await scalar(pool, LIVE_VERSION) == 1
@@ -467,9 +471,7 @@ async def test_a_version_is_published_only_when_its_checks_pass(call: Call, pool
     await work_through_the_checks(pool, searches=True)
     assert (await call(DIEGO, "POST", APPROVE)).status_code == 303
     assert await scalar(pool, LIVE_VERSION) == 2
-    event = await scalar(
-        pool, "SELECT detail FROM audit_events WHERE kind = 'agent.published' ORDER BY seq DESC"
-    )
+    event = await scalar(pool, LAST_PUBLISHED)
     assert event["checks_passed"] == 1
 
 

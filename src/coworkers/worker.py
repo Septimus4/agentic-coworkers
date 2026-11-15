@@ -18,9 +18,9 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
-from psycopg.rows import DictRow
-from psycopg.types.json import Jsonb
+from sqlalchemy import exists, func, select, update
 
 from coworkers import mesh, telemetry
 from coworkers.agent.gateway import ActionGateway, Pending
@@ -33,7 +33,8 @@ from coworkers.model.embed import Embedder, OpenAIEmbedder
 from coworkers.model.scripted import rule_based
 from coworkers.policy import team
 from coworkers.store import queue
-from coworkers.store.db import Pool, apply_schema, open_pool
+from coworkers.store.db import Pool, Row, apply_schema, fetch_all, open_pool
+from coworkers.store.tables import agent_versions, approvals, grants, live_grant, outbox, sources
 from coworkers.sts.http import HttpTokenClient
 
 log = logging.getLogger("coworkers.worker")
@@ -44,26 +45,26 @@ FAILED = "Something went wrong on my side and I could not finish. The team has t
 
 
 async def tools_for(
-    pool: Pool, run: DictRow, manifest: Mapping[str, Any], embedder: Embedder | None = None
+    pool: Pool, run: Row, manifest: Mapping[str, Any], embedder: Embedder | None = None
 ) -> list[ToolSpec]:
     """Tools of every source the agent holds a live grant for, plus the other agents, minus
     what its team turned off (policy would refuse those anyway; the model need not see them)."""
     agent_id = run["agent_id"]
     off = {action for action, choice in team.choices(manifest).items() if choice == "off"}
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT s.id, s.manifest FROM sources s WHERE EXISTS (SELECT 1 FROM grants g WHERE "
-            "g.source_id = s.id AND g.agent_id = %s AND g.action IS NULL AND g.approved_by IS NOT "
-            "NULL AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now()))",
-            (agent_id,),
-        )
-        sources = await cur.fetchall()
+    granted = exists().where(
+        grants.c.source_id == sources.c.id,
+        grants.c.agent_id == agent_id,
+        grants.c.action.is_(None),
+        live_grant(),
+    )
+    async with pool.begin() as conn:
+        held = await fetch_all(conn, select(sources.c.id, sources.c.manifest).where(granted))
     # Not the whole directory: the agents that fit this question best.
     question = str(run["input"].get("text", ""))
     others, total = await mesh.directory(pool, run, question, embedder=embedder)
     tools = [
         ToolSpec(f"{s['id']}.{t['name']}", t["description"], t["parameters"])
-        for s in sources
+        for s in held
         for t in s["manifest"].get("tools", [])
         if f"{s['id']}.{t['name']}" not in off
     ]
@@ -74,7 +75,7 @@ async def tools_for(
     return tools
 
 
-def ask_agent_tool(others: list[DictRow], total: int) -> ToolSpec:
+def ask_agent_tool(others: list[Row], total: int) -> ToolSpec:
     """Who else there is to ask, and what each is for: all of them while they are few,
     otherwise the ones that fit the question best."""
     directory = "\n".join(
@@ -128,7 +129,7 @@ FIND_AGENT_TOOL = ToolSpec(
 )
 
 
-def first_messages(manifest: dict[str, Any], run: DictRow) -> list[Message]:
+def first_messages(manifest: dict[str, Any], run: Row) -> list[Message]:
     thread = run["input"].get("thread") or []
     context = "".join(f"{m['by']}: {m['text']}\n" for m in thread)
     name = run["venue"].get("channel_name")
@@ -163,22 +164,22 @@ def step_limit(settings: Settings, manifest: Mapping[str, Any]) -> int:
 
 
 async def handle(
-    pool: Pool, settings: Settings, model_for: ModelFor, gateway: ActionGateway, run: DictRow
+    pool: Pool, settings: Settings, model_for: ModelFor, gateway: ActionGateway, run: Row
 ) -> str:
     """Run the loop for one claimed run. Returns how it ended: done, suspended or exhausted."""
     run_id = run["id"]
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT manifest FROM agent_versions WHERE agent_id = %s AND version = %s",
-            (run["agent_id"], run["agent_version"]),
+    async with pool.begin() as conn:
+        manifest = await conn.scalar(
+            select(agent_versions.c.manifest).where(
+                agent_versions.c.agent_id == run["agent_id"],
+                agent_versions.c.version == run["agent_version"],
+            )
         )
-        row = await cur.fetchone()
-    assert row is not None
+    assert manifest is not None
 
     async def save(history: Sequence[Message]) -> None:
         await queue.save_steps(pool, run_id, [to_wire(m) for m in history])
 
-    manifest = row["manifest"]
     saved = await queue.load_steps(pool, run_id)
     messages = [from_wire(m) for m in saved] or first_messages(manifest, run)
 
@@ -218,13 +219,14 @@ async def handle(
 
 async def _request_approval(pool: Pool, run_id: Any, pending: Pending) -> None:
     """Queue the approval card once, even if the run is resumed and parked again."""
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(
-            "UPDATE approvals SET posted_at = now() WHERE id = %s AND posted_at IS NULL "
-            "RETURNING id",
-            (pending.approval_id,),
-        )
-        if await cur.fetchone() is None:
+    first_time = (
+        update(approvals)
+        .where(approvals.c.id == UUID(pending.approval_id), approvals.c.posted_at.is_(None))
+        .values(posted_at=func.now())
+        .returning(approvals.c.id)
+    )
+    async with pool.begin() as conn:
+        if await conn.scalar(first_time) is None:
             return
         payload = {
             "approval_id": pending.approval_id,
@@ -232,10 +234,7 @@ async def _request_approval(pool: Pool, run_id: Any, pending: Pending) -> None:
             "action": pending.call.name,
             "arguments": dict(pending.call.arguments),
         }
-        await conn.execute(
-            "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, 'approval', %s)",
-            (run_id, Jsonb(payload)),
-        )
+        await conn.execute(outbox.insert().values(run_id=run_id, kind="approval", payload=payload))
 
 
 def models(settings: Settings) -> ModelFor:
@@ -304,7 +303,7 @@ async def main() -> None:
             for _ in range(settings.worker_concurrency)
         )
     )
-    await pool.close()
+    await pool.dispose()
 
 
 async def _work(
@@ -335,7 +334,7 @@ async def _work(
 
 
 async def _traced(
-    pool: Pool, settings: Settings, model_for: ModelFor, gateway: ActionGateway, run: DictRow
+    pool: Pool, settings: Settings, model_for: ModelFor, gateway: ActionGateway, run: Row
 ) -> None:
     """One span per attempt, inside the trace that the surface started for this request."""
     agent, started = run["agent_id"], time.monotonic()

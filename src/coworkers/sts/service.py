@@ -13,15 +13,23 @@ from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from opentelemetry import trace
-from psycopg import AsyncConnection
-from psycopg.rows import DictRow
-from psycopg.types.json import Jsonb
+from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy.dialects.postgresql import insert
 
 from coworkers import mesh, telemetry
 from coworkers.mesh import Delegated, Found
 from coworkers.policy import Effect, PolicyEngine, Request, team
 from coworkers.store import audit
-from coworkers.store.db import Pool
+from coworkers.store.db import Conn, Pool, Row, fetch_one
+from coworkers.store.tables import (
+    agent_versions,
+    agents,
+    approvals,
+    grants,
+    live_grant,
+    runs,
+    sources,
+)
 from coworkers.sts.tokens import TokenIssuer, args_hash
 
 
@@ -67,7 +75,7 @@ class TokenService:
     ) -> Grant:
         source_id = action.split(".", 1)[0]
         digest = args_hash(arguments)
-        async with self._pool.connection() as conn, conn.transaction():
+        async with self._pool.begin() as conn:
             facts = await _facts(conn, run_id, source_id, action)
             if facts is None:
                 return Denied("unknown run, or the run is not active")
@@ -160,23 +168,29 @@ class TokenService:
                 # The person in whose name the action is taken decides. If the same call comes
                 # back with other arguments, any earlier answer is void and they are asked anew.
                 approver = run["principal"]
-                cur = await conn.execute(
-                    "INSERT INTO approvals AS a (run_id, call_id, action, arguments, "
-                    "args_sha256, approver) VALUES (%s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (run_id, call_id) DO UPDATE SET action = EXCLUDED.action, "
-                    "arguments = EXCLUDED.arguments, args_sha256 = EXCLUDED.args_sha256, "
-                    "decision = CASE WHEN a.args_sha256 = EXCLUDED.args_sha256 "
-                    "THEN a.decision END, "
-                    "decided_by = CASE WHEN a.args_sha256 = EXCLUDED.args_sha256 "
-                    "THEN a.decided_by END, "
-                    "posted_at = CASE WHEN a.args_sha256 = EXCLUDED.args_sha256 "
-                    "THEN a.posted_at END "
-                    "RETURNING id",
-                    (run_id, call_id, action, Jsonb(dict(arguments)), digest, approver),
+                asked = insert(approvals).values(
+                    run_id=run_id,
+                    call_id=call_id,
+                    action=action,
+                    arguments=dict(arguments),
+                    args_sha256=digest,
+                    approver=approver,
                 )
-                row = await cur.fetchone()
-                assert row is not None
-                return NeedsApproval(str(row["id"]), approver, decision.reason)
+                same = approvals.c.args_sha256 == asked.excluded.args_sha256
+                asked = asked.on_conflict_do_update(
+                    index_elements=[approvals.c.run_id, approvals.c.call_id],
+                    set_={
+                        "action": asked.excluded.action,
+                        "arguments": asked.excluded.arguments,
+                        "args_sha256": asked.excluded.args_sha256,
+                        "decision": case((same, approvals.c.decision)),
+                        "decided_by": case((same, approvals.c.decided_by)),
+                        "posted_at": case((same, approvals.c.posted_at)),
+                    },
+                ).returning(approvals.c.id)
+                approval_id = await conn.scalar(asked)
+                assert approval_id is not None
+                return NeedsApproval(str(approval_id), approver, decision.reason)
 
             token = self._issuer.mint(
                 subject=run["principal"],
@@ -201,9 +215,7 @@ class TokenService:
             )
             return Granted(token, source["manifest"]["url"], str(decision_id), read_only)
 
-    async def _deny(
-        self, conn: AsyncConnection[DictRow], run: DictRow, action: str, policies: tuple[str, ...]
-    ) -> Denied:
+    async def _deny(self, conn: Conn, run: Row, action: str, policies: tuple[str, ...]) -> Denied:
         await audit.append(
             conn,
             "decision",
@@ -215,7 +227,7 @@ class TokenService:
         return Denied(", ".join(policies))
 
 
-def _active(run: DictRow) -> bool:
+def _active(run: Row) -> bool:
     """Live agents act anywhere. A draft acts only in the console sandbox, where its own team
     tries it as themselves. Suspended and retired agents act nowhere."""
     if run["agent_status"] == "published":
@@ -223,61 +235,65 @@ def _active(run: DictRow) -> bool:
     return run["agent_status"] == "draft" and run["venue"].get("sandbox") is True
 
 
-async def _facts(
-    conn: AsyncConnection[DictRow], run_id: UUID, source_id: str, action: str
-) -> dict[str, Any] | None:
-    cur = await conn.execute(
-        "SELECT r.*, a.status AS agent_status, v.manifest AS agent_manifest FROM runs r "
-        "JOIN agents a ON a.id = r.agent_id "
-        "LEFT JOIN agent_versions v ON v.agent_id = r.agent_id AND v.version = r.agent_version "
-        "WHERE r.id = %s AND r.state = 'running'",
-        (run_id,),
+async def _facts(conn: Conn, run_id: UUID, source_id: str, action: str) -> dict[str, Any] | None:
+    run = await fetch_one(
+        conn,
+        select(
+            runs,
+            agents.c.status.label("agent_status"),
+            agent_versions.c.manifest.label("agent_manifest"),
+        )
+        .join(agents, agents.c.id == runs.c.agent_id)
+        .outerjoin(
+            agent_versions,
+            and_(
+                agent_versions.c.agent_id == runs.c.agent_id,
+                agent_versions.c.version == runs.c.agent_version,
+            ),
+        )
+        .where(runs.c.id == run_id, runs.c.state == "running"),
     )
-    run = await cur.fetchone()
     if run is None:
         return None
-    cur = await conn.execute("SELECT * FROM sources WHERE id = %s", (source_id,))
-    source = await cur.fetchone()
-    live = (
-        "approved_by IS NOT NULL AND revoked_at IS NULL "
-        "AND (expires_at IS NULL OR expires_at > now())"
-    )
-    cur = await conn.execute(
+    source = await fetch_one(conn, select(sources).where(sources.c.id == source_id))
+    held = await fetch_one(
+        conn,
         # A standing approval is the word of one person: it covers runs in their name only.
-        "SELECT bool_or(action IS NULL) AS access, "  # noqa: S608
-        "bool_or(action = %s AND approved_by = %s) AS standing "
-        f"FROM grants WHERE agent_id = %s AND source_id = %s AND {live}",
-        (action, run["principal"], run["agent_id"], source_id),
+        select(
+            func.bool_or(grants.c.action.is_(None)).label("access"),
+            func.bool_or(
+                and_(grants.c.action == action, grants.c.approved_by == run["principal"])
+            ).label("standing"),
+        ).where(
+            grants.c.agent_id == run["agent_id"], grants.c.source_id == source_id, live_grant()
+        ),
     )
-    grants = await cur.fetchone()
-    assert grants is not None
+    assert held is not None
     return {
         "run": run,
         "source": source,
-        "access_grant": bool(grants["access"]),
-        "standing_grant": bool(grants["standing"]),
+        "access_grant": bool(held["access"]),
+        "standing_grant": bool(held["standing"]),
     }
 
 
-async def _approved(
-    conn: AsyncConnection[DictRow], run_id: UUID, call_id: str, digest: str
-) -> bool:
+async def _approved(conn: Conn, run_id: UUID, call_id: str, digest: str) -> bool:
     """A human approved this exact call with these exact arguments."""
-    cur = await conn.execute(
-        "SELECT 1 FROM approvals WHERE run_id = %s AND call_id = %s AND args_sha256 = %s "
-        "AND decision = 'approved'",
-        (run_id, call_id, digest),
+    return bool(
+        await conn.scalar(select(exists().where(*_this_call(run_id, call_id, digest, "approved"))))
     )
-    return await cur.fetchone() is not None
 
 
-async def _declined(
-    conn: AsyncConnection[DictRow], run_id: UUID, call_id: str, digest: str
-) -> str | None:
-    cur = await conn.execute(
-        "SELECT decided_by FROM approvals WHERE run_id = %s AND call_id = %s "
-        "AND args_sha256 = %s AND decision = 'denied'",
-        (run_id, call_id, digest),
+async def _declined(conn: Conn, run_id: UUID, call_id: str, digest: str) -> str | None:
+    return await conn.scalar(
+        select(approvals.c.decided_by).where(*_this_call(run_id, call_id, digest, "denied"))
     )
-    row = await cur.fetchone()
-    return row["decided_by"] if row else None
+
+
+def _this_call(run_id: UUID, call_id: str, digest: str, decision: str) -> tuple[Any, ...]:
+    return (
+        approvals.c.run_id == run_id,
+        approvals.c.call_id == call_id,
+        approvals.c.args_sha256 == digest,
+        approvals.c.decision == decision,
+    )

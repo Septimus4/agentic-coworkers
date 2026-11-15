@@ -10,12 +10,13 @@ import httpx
 import pytest
 from joserfc import jwt
 from joserfc.jwk import ECKey
-from psycopg.types.json import Jsonb
+from records import add_version, insert
 
 from coworkers.api import v1
 from coworkers.config import get_settings
 from coworkers.store import queue
 from coworkers.store.db import Pool
+from coworkers.store.tables import agents, approvals, outbox
 
 ISSUER, AUDIENCE = "http://idp/realms/foo", "coworkers-api"
 KEY = ECKey.generate_key("P-256", parameters={"kid": "idp-1"})
@@ -46,16 +47,12 @@ async def api(pool: Pool) -> AsyncIterator[httpx.AsyncClient]:
         issuer=ISSUER, audience=AUDIENCE, metadata_url="http://idp/openid-configuration", fetch=idp
     )
     manifest = {"display_name": "Eng On-call", "description": "Finds owners."}
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-            "VALUES ('eng-oncall', 1, %s, 'ada')",
-            (Jsonb(manifest),),
-        )
-        await conn.execute(
-            "INSERT INTO agents (id, home_channel, sponsor, status) "
-            "VALUES ('draft-bot', 'team-x', 'ada', 'draft')"
-        )
+    await add_version(pool, manifest, created_by="ada")
+    await insert(
+        pool,
+        agents,
+        {"id": "draft-bot", "home_channel": "team-x", "sponsor": "ada", "status": "draft"},
+    )
     transport = httpx.ASGITransport(app=v1.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://api") as client:
         yield client
@@ -145,11 +142,11 @@ async def test_a_run_is_returned_to_its_asker_only(api: httpx.AsyncClient, pool:
     asked = await api.post("/agents/eng-oncall/runs", json={"question": "hi"}, headers=as_())
     run_id = asked.json()["id"]
     await queue.claim(pool, worker="w", lease_seconds=60)
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, 'reply', %s)",
-            (run_id, Jsonb({"text": "Team payments owns billing."})),
-        )
+    await insert(
+        pool,
+        outbox,
+        {"run_id": run_id, "kind": "reply", "payload": {"text": "Team payments owns billing."}},
+    )
     await queue.finish(pool, run_id, worker="w", usage={})
 
     mine = await api.get(f"/runs/{run_id}", headers=as_())
@@ -169,12 +166,18 @@ async def test_a_waiting_approval_is_shown_but_cannot_be_decided_here(
     asked = await api.post("/agents/eng-oncall/runs", json={"question": "hi"}, headers=as_())
     run_id = asked.json()["id"]
     await queue.claim(pool, worker="w", lease_seconds=60)
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO approvals (run_id, call_id, action, arguments, args_sha256, approver) "
-            "VALUES (%s, 'c1', 'tickets.create', %s, 'h', 'lee.kowalski')",
-            (run_id, Jsonb({"subject": "Billing is down"})),
-        )
+    await insert(
+        pool,
+        approvals,
+        {
+            "run_id": run_id,
+            "call_id": "c1",
+            "action": "tickets.create",
+            "arguments": {"subject": "Billing is down"},
+            "args_sha256": "h",
+            "approver": "lee.kowalski",
+        },
+    )
     await queue.suspend(pool, run_id, worker="w")
 
     waiting = (await api.get(f"/runs/{run_id}", headers=as_())).json()

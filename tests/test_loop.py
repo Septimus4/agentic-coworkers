@@ -1,13 +1,15 @@
 """The loop and gateway together, with a scripted model and a fake connector call."""
 
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from joserfc.jwk import ECKey
-from psycopg.types.json import Jsonb
+from records import add_grant, add_source, execute
+from sqlalchemy import update
 
 from coworkers.agent.gateway import ActionGateway
 from coworkers.agent.loop import run_loop
@@ -15,6 +17,7 @@ from coworkers.model import Message, ScriptedModel, ToolCall, Turn
 from coworkers.policy import PolicyEngine
 from coworkers.store import queue
 from coworkers.store.db import Pool
+from coworkers.store.tables import approvals
 from coworkers.sts import TokenIssuer, TokenService
 
 CREATE = ToolCall(
@@ -45,15 +48,8 @@ async def gateway(pool: Pool) -> tuple[ActionGateway, FakeSystem]:
         "data_class": "internal",
         "read_actions": ["search", "read"],
     }
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest) VALUES ('tickets', 'team-it', %s)",
-            (Jsonb(manifest),),
-        )
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "VALUES ('eng-oncall', 'tickets', 'lee.kowalski', 'sam.owner')"
-        )
+    await add_source(pool, "tickets", manifest)
+    await add_grant(pool, "tickets")
     issuer = TokenIssuer(ECKey.generate_key("P-256", parameters={"kid": "t"}), "http://sts")
     system = FakeSystem()
     service = TokenService(pool, PolicyEngine.from_dir(Path("policies")), issuer)
@@ -98,10 +94,7 @@ async def test_write_suspends_then_resumes_after_approval_and_runs_once(
     assert [p.call.name for p in first.pending] == ["tickets.create"]
     assert system.calls == [("search", {"query": "email"})]  # the read ran, the write did not
 
-    async with pool.connection() as conn:
-        await conn.execute(
-            "UPDATE approvals SET decision = 'approved', decided_by = 'lee.kowalski'"
-        )
+    await execute(pool, update(approvals).values(decision="approved", decided_by="lee.kowalski"))
     second = await run_loop(model, gw, run_id, first.messages, [])
     assert (second.status, second.answer) == ("done", "Ticket filed.")
 
@@ -117,8 +110,7 @@ async def test_declined_approval_is_reported_to_the_model_not_executed(
     run_id = await start_run(pool)
     model = ScriptedModel([Turn(tool_calls=(CREATE,)), Turn(text="Understood, not filed.")])
     first = await run_loop(model, gw, run_id, [Message("user", "open a postmortem")], [])
-    async with pool.connection() as conn:
-        await conn.execute("UPDATE approvals SET decision = 'denied', decided_by = 'lee.kowalski'")
+    await execute(pool, update(approvals).values(decision="denied", decided_by="lee.kowalski"))
     second = await run_loop(model, gw, run_id, first.messages, [])
     assert second.status == "done"
     assert "declined by lee.kowalski" in second.messages[-2].content
@@ -172,12 +164,14 @@ async def test_a_run_picked_up_after_a_crash_does_not_repeat_its_write(
     """With a standing approval nothing stops a second request, so the conversation is saved
     before the action: the next worker finds the call already made, not a blank page."""
     gw, system = gateway
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, action, requested_by, approved_by, "
-            "expires_at) VALUES ('eng-oncall', 'tickets', 'tickets.create', 'agent:eng-oncall', "
-            "'lee.kowalski', now() + interval '30 days')"
-        )
+    await add_grant(
+        pool,
+        "tickets",
+        action="tickets.create",
+        requested_by="agent:eng-oncall",
+        approved_by="lee.kowalski",
+        expires_at=datetime.now(UTC) + timedelta(days=30),
+    )
     run_id, saved = await start_run(pool), []
 
     async def checkpoint(messages: Any) -> None:

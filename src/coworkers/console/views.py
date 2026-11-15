@@ -8,7 +8,7 @@ handler that performs the change (``actions.py``).
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -17,6 +17,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import Executable, and_, func, or_, select, true
 
 from coworkers import checks, telemetry
 from coworkers.config import get_settings
@@ -27,7 +28,8 @@ from coworkers.policy import PolicyEngine, team
 from coworkers.policy import Request as PolicyRequest
 from coworkers.skills import skills_of
 from coworkers.store import audit
-from coworkers.store.db import Pool
+from coworkers.store import tables as t
+from coworkers.store.db import Pool, fetch_all
 
 router = APIRouter()
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
@@ -61,14 +63,13 @@ def pool_of(request: Request) -> Pool:
     return request.app.state.pool
 
 
-async def fetch(pool: Pool, sql: str, *params: Any) -> list[dict[str, Any]]:
-    async with pool.connection() as conn:
-        cur = await conn.execute(sql, params)  # type: ignore[arg-type]
-        return await cur.fetchall()
+async def fetch(pool: Pool, stmt: Executable) -> list[dict[str, Any]]:
+    async with pool.begin() as conn:
+        return await fetch_all(conn, stmt)
 
 
-async def one(pool: Pool, sql: str, *params: Any) -> dict[str, Any]:
-    rows = await fetch(pool, sql, *params)
+async def one(pool: Pool, stmt: Executable) -> dict[str, Any]:
+    rows = await fetch(pool, stmt)
     if not rows:
         raise HTTPException(404, "Not found")
     return rows[0]
@@ -77,32 +78,46 @@ async def one(pool: Pool, sql: str, *params: Any) -> dict[str, Any]:
 async def waiting_for(pool: Pool, user: User) -> dict[str, list[dict[str, Any]]]:
     """Everything that needs this person's decision, in one place."""
     teams = list(user.teams)
+    a, g, r, v = t.agents, t.grants, t.runs, t.agent_versions
     actions = await fetch(
         pool,
-        "SELECT a.*, r.agent_id, r.venue FROM approvals a JOIN runs r ON r.id = a.run_id "
-        "WHERE a.approver = %s AND a.decision IS NULL AND r.state = 'waiting_approval' "
-        "ORDER BY a.created_at",
-        user.username,
+        select(t.approvals, r.c.agent_id, r.c.venue)
+        .join(r, r.c.id == t.approvals.c.run_id)
+        .where(
+            t.approvals.c.approver == user.username,
+            t.approvals.c.decision.is_(None),
+            r.c.state == "waiting_approval",
+        )
+        .order_by(t.approvals.c.created_at),
     )
     grants = await fetch(
         pool,
-        "SELECT g.*, s.owner, a.home_channel FROM grants g JOIN sources s ON s.id = g.source_id "
-        "JOIN agents a ON a.id = g.agent_id WHERE g.action IS NULL AND g.approved_by IS NULL "
-        "AND g.revoked_at IS NULL AND s.owner = ANY(%s) AND g.requested_by <> %s "
-        "ORDER BY g.created_at",
-        teams,
-        user.username,
+        select(g, t.sources.c.owner, a.c.home_channel)
+        .join(t.sources, t.sources.c.id == g.c.source_id)
+        .join(a, a.c.id == g.c.agent_id)
+        .where(
+            g.c.action.is_(None),
+            g.c.approved_by.is_(None),
+            g.c.revoked_at.is_(None),
+            t.sources.c.owner.in_(teams),
+            g.c.requested_by != user.username,
+        )
+        .order_by(g.c.created_at),
     )
+    newest = v.alias("newest")
+    latest = select(func.max(newest.c.version)).where(newest.c.agent_id == a.c.id)
     versions = await fetch(
         pool,
-        "SELECT v.agent_id, v.version, v.created_by, v.created_at, a.home_channel "
-        "FROM agent_versions v JOIN agents a ON a.id = v.agent_id "
-        "WHERE v.approved_by IS NULL AND a.home_channel = ANY(%s) AND v.created_by <> %s "
-        "AND a.status <> 'retired' "
-        "AND v.version = (SELECT max(version) FROM agent_versions WHERE agent_id = a.id) "
-        "ORDER BY v.created_at",
-        teams,
-        user.username,
+        select(v.c.agent_id, v.c.version, v.c.created_by, v.c.created_at, a.c.home_channel)
+        .join(a, a.c.id == v.c.agent_id)
+        .where(
+            v.c.approved_by.is_(None),
+            a.c.home_channel.in_(teams),
+            v.c.created_by != user.username,
+            a.c.status != "retired",
+            v.c.version == latest.scalar_subquery(),
+        )
+        .order_by(v.c.created_at),
     )
     return {"actions": actions, "grants": grants, "versions": versions}
 
@@ -138,19 +153,51 @@ async def error(request: Request, status: int, title: str, message: str) -> Resp
     return response
 
 
+def _unexpired() -> Any:
+    """Grants neither revoked nor expired (approved or still waiting)."""
+    g = t.grants
+    return and_(
+        g.c.revoked_at.is_(None), or_(g.c.expires_at.is_(None), g.c.expires_at > func.now())
+    )
+
+
 # --- Directory ----------------------------------------------------------------------------------
 
-AGENTS = """
-SELECT a.id, a.home_channel, a.sponsor, a.status, a.published_version, a.bot_user_id,
-       a.provision_error, v.version, v.manifest,
-       (SELECT count(*) FROM runs r WHERE r.agent_id = a.id
-          AND r.created_at > now() - interval '7 days') AS runs_week,
-       (SELECT max(r.created_at) FROM runs r WHERE r.agent_id = a.id) AS last_run
-FROM agents a
-JOIN LATERAL (SELECT version, manifest FROM agent_versions WHERE agent_id = a.id
-              ORDER BY (version = a.published_version) DESC, version DESC LIMIT 1) v ON true
-WHERE a.status <> 'retired'
-"""
+
+def agents_listed() -> Any:
+    """Agents that are not retired, each with its published version (or its newest draft) and
+    how much it was used."""
+    a, r, v = t.agents, t.runs, t.agent_versions
+    shown = (
+        select(v.c.version, v.c.manifest)
+        .where(v.c.agent_id == a.c.id)
+        .order_by((v.c.version == a.c.published_version).desc(), v.c.version.desc())
+        .limit(1)
+        .lateral("v")
+    )
+    runs_week = (
+        select(func.count())
+        .where(r.c.agent_id == a.c.id, r.c.created_at > func.now() - timedelta(days=7))
+        .scalar_subquery()
+    )
+    last_run = select(func.max(r.c.created_at)).where(r.c.agent_id == a.c.id).scalar_subquery()
+    return (
+        select(
+            a.c.id,
+            a.c.home_channel,
+            a.c.sponsor,
+            a.c.status,
+            a.c.published_version,
+            a.c.bot_user_id,
+            a.c.provision_error,
+            shown.c.version,
+            shown.c.manifest,
+            runs_week.label("runs_week"),
+            last_run.label("last_run"),
+        )
+        .select_from(a.join(shown, true()))
+        .where(a.c.status != "retired")
+    ), shown
 
 
 @router.get("/")
@@ -161,15 +208,17 @@ async def home() -> Response:
 @router.get("/agents")
 async def agents(request: Request, user: Viewer, q: str = "", mine: bool = False) -> Response:
     like = f"%{q.strip()}%"
-    rows = await fetch(
-        pool_of(request),
-        AGENTS + "AND (a.id ILIKE %s OR a.home_channel ILIKE %s OR v.manifest->>'display_name' "
-        "ILIKE %s OR v.manifest->>'description' ILIKE %s) ORDER BY a.id",
-        like,
-        like,
-        like,
-        like,
-    )
+    listed, shown = agents_listed()
+    a = t.agents
+    matching = listed.where(
+        or_(
+            a.c.id.ilike(like),
+            a.c.home_channel.ilike(like),
+            shown.c.manifest["display_name"].astext.ilike(like),
+            shown.c.manifest["description"].astext.ilike(like),
+        )
+    ).order_by(a.c.id)
+    rows = await fetch(pool_of(request), matching)
     visible = [
         a for a in rows if access.can_see_agent(user, a) and (not mine or access.on_team(user, a))
     ]
@@ -223,7 +272,8 @@ def permissions(
 
 
 async def load_agent(pool: Pool, user: User, agent_id: str) -> dict[str, Any]:
-    agent = await one(pool, AGENTS + "AND a.id = %s", agent_id)
+    listed, _ = agents_listed()
+    agent = await one(pool, listed.where(t.agents.c.id == agent_id))
     if not access.can_see_agent(user, agent):
         raise HTTPException(404, "Not found")
     return agent
@@ -234,17 +284,21 @@ async def agent(request: Request, user: Viewer, agent_id: str) -> Response:
     pool = pool_of(request)
     row = await load_agent(pool, user, agent_id)
     versions = await fetch(
-        pool, "SELECT * FROM agent_versions WHERE agent_id = %s ORDER BY version DESC", agent_id
+        pool,
+        select(t.agent_versions)
+        .where(t.agent_versions.c.agent_id == agent_id)
+        .order_by(t.agent_versions.c.version.desc()),
     )
+    g = t.grants
     grants = await fetch(
         pool,
         # Rows here are neither revoked nor expired, so "approved" is the same as "in force".
-        "SELECT g.*, s.owner, s.manifest, (g.approved_by IS NOT NULL) AS live "
-        "FROM grants g JOIN sources s ON s.id = g.source_id "
-        "WHERE g.agent_id = %s AND g.revoked_at IS NULL "
-        "AND (g.expires_at IS NULL OR g.expires_at > now()) "
-        "ORDER BY g.source_id, g.action NULLS FIRST",
-        agent_id,
+        select(
+            g, t.sources.c.owner, t.sources.c.manifest, g.c.approved_by.is_not(None).label("live")
+        )
+        .join(t.sources, t.sources.c.id == g.c.source_id)
+        .where(g.c.agent_id == agent_id, _unexpired())
+        .order_by(g.c.source_id, g.c.action.asc().nulls_first()),
     )
     live_sources = [
         {"id": g["source_id"], "manifest": g["manifest"]}
@@ -258,12 +312,17 @@ async def agent(request: Request, user: Viewer, agent_id: str) -> Response:
         if g["live"] and g["action"] and g["approved_by"] == user.username
     }
     held = {g["source_id"] for g in grants if g["action"] is None}
-    requestable = await fetch(pool, "SELECT id, owner, manifest FROM sources ORDER BY id")
+    requestable = await fetch(
+        pool,
+        select(t.sources.c.id, t.sources.c.owner, t.sources.c.manifest).order_by(t.sources.c.id),
+    )
+    r = t.runs
     runs = await fetch(
         pool,
-        "SELECT id, principal, state, created_at, usage, venue FROM runs WHERE agent_id = %s "
-        "ORDER BY created_at DESC LIMIT 15",
-        agent_id,
+        select(r.c.id, r.c.principal, r.c.state, r.c.created_at, r.c.usage, r.c.venue)
+        .where(r.c.agent_id == agent_id)
+        .order_by(r.c.created_at.desc())
+        .limit(15),
     )
     on_team = access.on_team(user, row)
     latest = versions[0]
@@ -305,9 +364,9 @@ async def check_results(request: Request, user: Viewer, agent_id: str, version: 
     row = await load_agent(pool, user, agent_id)
     found = await one(
         pool,
-        "SELECT manifest FROM agent_versions WHERE agent_id = %s AND version = %s",
-        agent_id,
-        version,
+        select(t.agent_versions.c.manifest).where(
+            t.agent_versions.c.agent_id == agent_id, t.agent_versions.c.version == version
+        ),
     )
     report = await checks.report(pool, agent_id, version, found["manifest"])
     return templates.TemplateResponse(
@@ -326,13 +385,14 @@ async def check_results(request: Request, user: Viewer, agent_id: str, version: 
 @router.get("/sources")
 async def sources(request: Request, user: Viewer) -> Response:
     pool = pool_of(request)
-    rows = await fetch(pool, "SELECT * FROM sources ORDER BY id")
+    rows = await fetch(pool, select(t.sources).order_by(t.sources.c.id))
+    g, a = t.grants, t.agents
     grants = await fetch(
         pool,
-        "SELECT g.*, a.home_channel, (g.approved_by IS NOT NULL) AS live "
-        "FROM grants g JOIN agents a ON a.id = g.agent_id WHERE g.revoked_at IS NULL "
-        "AND (g.expires_at IS NULL OR g.expires_at > now()) "
-        "ORDER BY g.agent_id, g.action NULLS FIRST",
+        select(g, a.c.home_channel, g.c.approved_by.is_not(None).label("live"))
+        .join(a, a.c.id == g.c.agent_id)
+        .where(_unexpired())
+        .order_by(g.c.agent_id, g.c.action.asc().nulls_first()),
     )
     for source in rows:
         source["grants"] = [
@@ -350,24 +410,35 @@ async def sources(request: Request, user: Viewer) -> Response:
 async def runs(
     request: Request, user: Viewer, agent: str = "", state: str = "", mine: bool = False
 ) -> Response:
-    everything = user.is_admin or user.is_auditor
-    rows = await fetch(
-        pool_of(request),
-        "SELECT r.id, r.agent_id, r.principal, r.state, r.created_at, r.finished_at, r.usage, "
-        "r.venue, r.error, a.home_channel FROM runs r JOIN agents a ON a.id = r.agent_id "
-        "WHERE (%s OR r.principal = %s OR a.home_channel = ANY(%s)) "
-        "AND (%s = '' OR r.agent_id = %s) AND (%s = '' OR r.state = %s) "
-        "AND (NOT %s OR r.principal = %s) ORDER BY r.created_at DESC LIMIT 100",
-        everything,
-        user.username,
-        list(user.teams),
-        agent,
-        agent,
-        state,
-        state,
-        mine,
-        user.username,
+    r, a = t.runs, t.agents
+    listed = (
+        select(
+            r.c.id,
+            r.c.agent_id,
+            r.c.principal,
+            r.c.state,
+            r.c.created_at,
+            r.c.finished_at,
+            r.c.usage,
+            r.c.venue,
+            r.c.error,
+            a.c.home_channel,
+        )
+        .join(a, a.c.id == r.c.agent_id)
+        .order_by(r.c.created_at.desc())
+        .limit(100)
     )
+    if not (user.is_admin or user.is_auditor):
+        listed = listed.where(
+            or_(r.c.principal == user.username, a.c.home_channel.in_(list(user.teams)))
+        )
+    if agent:
+        listed = listed.where(r.c.agent_id == agent)
+    if state:
+        listed = listed.where(r.c.state == state)
+    if mine:
+        listed = listed.where(r.c.principal == user.username)
+    rows = await fetch(pool_of(request), listed)
     return await page(request, user, "runs.html", runs=rows, agent=agent, state=state, mine=mine)
 
 
@@ -388,18 +459,21 @@ def trace_url(trace_context: dict[str, Any]) -> str | None:
 @router.get("/runs/{run_id}")
 async def run(request: Request, user: Viewer, run_id: UUID) -> Response:
     pool = pool_of(request)
+    r, a = t.runs, t.agents
     row = await one(
         pool,
-        "SELECT r.*, a.home_channel, a.status FROM runs r JOIN agents a ON a.id = r.agent_id "
-        "WHERE r.id = %s",
-        run_id,
+        select(r, a.c.home_channel, a.c.status)
+        .join(a, a.c.id == r.c.agent_id)
+        .where(r.c.id == run_id),
     )
     if not access.can_see_run(user, row, row):
         raise HTTPException(404, "Not found")
+    e = t.audit_events
     events = await fetch(
         pool,
-        "SELECT seq, at, kind, principal, detail FROM audit_events WHERE run_id = %s ORDER BY seq",
-        run_id,
+        select(e.c.seq, e.c.at, e.c.kind, e.c.principal, e.c.detail)
+        .where(e.c.run_id == run_id)
+        .order_by(e.c.seq),
     )
     show_content = access.can_see_run_content(user, row)
     steps: list[dict[str, Any]] = []
@@ -408,22 +482,26 @@ async def run(request: Request, user: Viewer, run_id: UUID) -> Response:
         steps = [
             s["message"]
             for s in await fetch(
-                pool, "SELECT message FROM run_steps WHERE run_id = %s ORDER BY seq", run_id
+                pool,
+                select(t.run_steps.c.message)
+                .where(t.run_steps.c.run_id == run_id)
+                .order_by(t.run_steps.c.seq),
             )
             if s["message"]["role"] != "system"
         ]
         answers = await fetch(
             pool,
-            "SELECT payload, created_at FROM outbox WHERE run_id = %s AND kind = 'reply' "
-            "ORDER BY id",
-            run_id,
+            select(t.outbox.c.payload, t.outbox.c.created_at)
+            .where(t.outbox.c.run_id == run_id, t.outbox.c.kind == "reply")
+            .order_by(t.outbox.c.id),
         )
     venue = row["venue"]
     # The other runs of the same request: who consulted this agent, and whom it consulted.
     consulted = await fetch(
         pool,
-        "SELECT id, agent_id, state FROM runs WHERE venue->>'parent_run' = %s ORDER BY created_at",
-        str(run_id),
+        select(r.c.id, r.c.agent_id, r.c.state)
+        .where(r.c.venue["parent_run"].astext == str(run_id))
+        .order_by(r.c.created_at),
     )
     thread = None
     if venue.get("surface") == "mattermost" and venue.get("post_id"):
@@ -447,17 +525,21 @@ async def run(request: Request, user: Viewer, run_id: UUID) -> Response:
 async def run_status(request: Request, user: Viewer, run_id: UUID) -> Response:
     """Polled by the sandbox while a test run is in progress. The asker's own run only."""
     pool = pool_of(request)
-    row = await one(pool, "SELECT * FROM runs WHERE id = %s", run_id)
+    row = await one(pool, select(t.runs).where(t.runs.c.id == run_id))
     if not access.can_see_run_content(user, row):
         raise HTTPException(404, "Not found")
     answers = await fetch(
-        pool, "SELECT payload FROM outbox WHERE run_id = %s AND kind = 'reply' ORDER BY id", run_id
+        pool,
+        select(t.outbox.c.payload)
+        .where(t.outbox.c.run_id == run_id, t.outbox.c.kind == "reply")
+        .order_by(t.outbox.c.id),
     )
+    e = t.audit_events
     events = await fetch(
         pool,
-        "SELECT kind, detail FROM audit_events WHERE run_id = %s AND kind = 'decision' "
-        "ORDER BY seq",
-        run_id,
+        select(e.c.kind, e.c.detail)
+        .where(e.c.run_id == run_id, e.c.kind == "decision")
+        .order_by(e.c.seq),
     )
     return templates.TemplateResponse(
         request, "_sandbox_run.html", {"run": row, "answers": answers, "events": events}
@@ -483,20 +565,20 @@ async def audit_log(
     if not access.can_see_audit(user):
         raise HTTPException(403, "The audit log is open to auditors and platform admins.")
     pool = pool_of(request)
-    events = await fetch(
-        pool,
-        "SELECT seq, at, kind, principal, agent_id, run_id, detail, hash FROM audit_events "
-        "WHERE (%s = '' OR kind = %s) AND (%s = '' OR agent_id = %s) "
-        "AND (%s = '' OR principal = %s) ORDER BY seq DESC LIMIT 200",
-        kind,
-        kind,
-        agent,
-        agent,
-        principal,
-        principal,
+    e = t.audit_events
+    recent = (
+        select(
+            e.c.seq, e.c.at, e.c.kind, e.c.principal, e.c.agent_id, e.c.run_id, e.c.detail, e.c.hash
+        )
+        .order_by(e.c.seq.desc())
+        .limit(200)
     )
+    for column, wanted in ((e.c.kind, kind), (e.c.agent_id, agent), (e.c.principal, principal)):
+        if wanted:
+            recent = recent.where(column == wanted)
+    events = await fetch(pool, recent)
     kinds = await fetch(
-        pool, "SELECT kind, count(*) AS n FROM audit_events GROUP BY kind ORDER BY kind"
+        pool, select(e.c.kind, func.count().label("n")).group_by(e.c.kind).order_by(e.c.kind)
     )
     return await page(
         request,
@@ -517,7 +599,7 @@ async def audit_verify(request: Request, user: Viewer) -> Response:
         raise HTTPException(403, "Not allowed")
     pool = pool_of(request)
     broken = await audit.verify(pool)
-    total = (await one(pool, "SELECT count(*) AS n FROM audit_events"))["n"]
+    total = (await one(pool, select(func.count().label("n")).select_from(t.audit_events)))["n"]
     if broken is None:
         text = f'<span class="chip allow">Chain intact</span> {total} events verified just now.'
     else:

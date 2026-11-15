@@ -1,13 +1,17 @@
 """Only the named approver can decide, once, and only a surface-signed button counts."""
 
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from psycopg.types.json import Jsonb
+from records import add_source, query_one, scalar
+from sqlalchemy import func, select
 
 from coworkers import approvals
 from coworkers.store import audit, queue
 from coworkers.store.db import Pool
+from coworkers.store.tables import approvals as approvals_table
+from coworkers.store.tables import grants, runs
 
 ARGS = {"project": "eng", "subject": "Postmortem"}
 
@@ -25,25 +29,28 @@ async def approval(pool: Pool) -> UUID:
     )
     assert run_id is not None
     await queue.claim(pool, worker="w", lease_seconds=60)
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest) VALUES ('tickets', 't', '{}')"
+    await add_source(pool, "tickets", {}, owner="t")
+    approval_id = await scalar(
+        pool,
+        approvals_table.insert()
+        .values(
+            run_id=run_id,
+            call_id="c1",
+            action="tickets.create",
+            arguments=ARGS,
+            args_sha256="abc",
+            approver="lee.kowalski",
         )
-        cur = await conn.execute(
-            "INSERT INTO approvals (run_id, call_id, action, arguments, args_sha256, approver) "
-            "VALUES (%s, 'c1', 'tickets.create', %s, 'abc', 'lee.kowalski') RETURNING id",
-            (run_id, Jsonb(ARGS)),
-        )
-        row = await cur.fetchone()
-    assert row is not None
+        .returning(approvals_table.c.id),
+    )
+    assert approval_id is not None
     await queue.suspend(pool, run_id, worker="w")
-    return row["id"]
+    return approval_id
 
 
 async def state(pool: Pool) -> tuple[str, str | None]:
-    async with pool.connection() as conn:
-        run = await (await conn.execute("SELECT state FROM runs")).fetchone()
-        appr = await (await conn.execute("SELECT decision FROM approvals")).fetchone()
+    run = await query_one(pool, select(runs.c.state))
+    appr = await query_one(pool, select(approvals_table.c.decision))
     assert run and appr
     return run["state"], appr["decision"]
 
@@ -83,13 +90,15 @@ async def test_approve_for_30_days_creates_an_expiring_scoped_grant(
     pool: Pool, approval: UUID
 ) -> None:
     await approvals.decide(pool, approval, "approve_30d", "lee.kowalski")
-    async with pool.connection() as conn:
-        grant = await (
-            await conn.execute(
-                "SELECT agent_id, action, approved_by, expires_at > now() + interval '29 days' "
-                "AS live FROM grants"
-            )
-        ).fetchone()
+    grant = await query_one(
+        pool,
+        select(
+            grants.c.agent_id,
+            grants.c.action,
+            grants.c.approved_by,
+            (grants.c.expires_at > func.now() + timedelta(days=29)).label("live"),
+        ),
+    )
     assert grant == {
         "agent_id": "eng-oncall",
         "action": "tickets.create",

@@ -12,30 +12,41 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
-import psycopg
 import pytest
 
 # The console app signs its session cookie at import time. Tests need a value, not a real one.
 os.environ.setdefault("SESSION_SECRET", "for-tests-only")
 
+from sqlalchemy import column, create_engine, select, table, text  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
+
 from coworkers.config import get_settings  # noqa: E402
-from coworkers.store.db import Pool, apply_schema, open_pool  # noqa: E402
+from coworkers.store.db import Pool, apply_schema, driver_url, open_pool  # noqa: E402
+from coworkers.store.tables import agents, metadata  # noqa: E402
 
 TEST_DATABASE = "coworkers_test"
+
+# Emptying every table has no query-builder form; like schema.sql, it is DDL, kept as text.
+TRUNCATE = text(f"TRUNCATE {', '.join(metadata.tables)} RESTART IDENTITY CASCADE")
 
 
 def _test_database_url() -> str:
     """Tests truncate tables, so they get their own database next to the real one."""
     url = get_settings().secret("database_url")
+    databases = table("pg_database", column("datname"))
+    engine = create_engine(
+        driver_url(url), isolation_level="AUTOCOMMIT", connect_args={"connect_timeout": 2}
+    )
     try:
-        with psycopg.connect(url, connect_timeout=2, autocommit=True) as conn:
-            exists = conn.execute(
-                "SELECT 1 FROM pg_database WHERE datname = %s", (TEST_DATABASE,)
-            ).fetchone()
-            if not exists:
-                conn.execute(f"CREATE DATABASE {TEST_DATABASE}")
-    except psycopg.OperationalError:
+        with engine.connect() as conn:
+            found = select(databases.c.datname).where(databases.c.datname == TEST_DATABASE)
+            if conn.scalar(found) is None:
+                # DDL, like schema.sql: there is no query-builder form of CREATE DATABASE.
+                conn.execute(text(f"CREATE DATABASE {TEST_DATABASE}"))
+    except OperationalError:
         pytest.skip("platform database is not running")
+    finally:
+        engine.dispose()
     return url.rsplit("/", 1)[0] + f"/{TEST_DATABASE}"
 
 
@@ -44,14 +55,19 @@ async def pool() -> AsyncIterator[Pool]:
     url = _test_database_url()
     pool = await open_pool(url, max_size=8)
     await apply_schema(pool)
-    async with pool.connection() as conn:
-        await conn.execute("TRUNCATE agents, sources, runs, audit_events RESTART IDENTITY CASCADE")
+    async with pool.begin() as conn:
+        await conn.execute(TRUNCATE)
         await conn.execute(
-            "INSERT INTO agents (id, home_channel, sponsor, status, published_version) "
-            "VALUES ('eng-oncall', 'team-eng-sre-core', 'lee.kowalski', 'published', 1)"
+            agents.insert().values(
+                id="eng-oncall",
+                home_channel="team-eng-sre-core",
+                sponsor="lee.kowalski",
+                status="published",
+                published_version=1,
+            )
         )
     yield pool
-    await pool.close()
+    await pool.dispose()
 
 
 # --- Safety report --------------------------------------------------------------------------------

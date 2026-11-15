@@ -18,11 +18,13 @@ import httpx2
 import yaml
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
-from psycopg.types.json import Jsonb
+from sqlalchemy import Text, exists, func, literal, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from coworkers.config import get_settings
 from coworkers.store import audit
-from coworkers.store.db import Pool, apply_schema, open_pool
+from coworkers.store.db import Pool, apply_schema, fetch_one, open_pool
+from coworkers.store.tables import agent_versions, agents, grants, sources
 from coworkers.sts import TokenIssuer
 
 BOOTSTRAP_APPROVER = "platform-bootstrap"
@@ -37,7 +39,7 @@ async def main() -> None:
         await sync_source(pool, issuer, yaml.safe_load(path.read_text()))
     for path in sorted(Path("agents").glob("*.yaml")):
         await sync_agent(pool, yaml.safe_load(path.read_text()))
-    await pool.close()
+    await pool.dispose()
 
 
 async def sync_source(pool: Pool, issuer: TokenIssuer, manifest: dict[str, Any]) -> None:
@@ -63,39 +65,56 @@ async def sync_source(pool: Pool, issuer: TokenIssuer, manifest: dict[str, Any])
         {"name": t.name, "description": t.description or "", "parameters": t.input_schema}
         for t in tools
     ]
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest, healthy, checked_at) "
-            "VALUES (%s, %s, %s, true, now()) ON CONFLICT (id) DO UPDATE SET "
-            "owner = EXCLUDED.owner, manifest = EXCLUDED.manifest, healthy = true, "
-            "checked_at = now()",
-            (source, manifest["owner"], Jsonb(manifest)),
-        )
+    row = insert(sources).values(
+        id=source, owner=manifest["owner"], manifest=manifest, healthy=True, checked_at=func.now()
+    )
+    row = row.on_conflict_do_update(
+        index_elements=[sources.c.id],
+        set_={
+            "owner": row.excluded.owner,
+            "manifest": row.excluded.manifest,
+            "healthy": True,
+            "checked_at": func.now(),
+        },
+    )
+    async with pool.begin() as conn:
+        await conn.execute(row)
     print(f"source {source}: {[t.name for t in tools]}")
 
 
 async def sync_agent(pool: Pool, manifest: dict[str, Any]) -> None:
     agent = manifest["id"]
-    async with pool.connection() as conn, conn.transaction():
-        await conn.execute(
-            "INSERT INTO agents (id, home_channel, sponsor) VALUES (%s, %s, %s) "
-            "ON CONFLICT (id) DO UPDATE SET home_channel = EXCLUDED.home_channel, "
-            "sponsor = EXCLUDED.sponsor",
-            (agent, manifest["home_channel"], manifest["sponsor"]),
+    registered = insert(agents).values(
+        id=agent, home_channel=manifest["home_channel"], sponsor=manifest["sponsor"]
+    )
+    registered = registered.on_conflict_do_update(
+        index_elements=[agents.c.id],
+        set_={
+            "home_channel": registered.excluded.home_channel,
+            "sponsor": registered.excluded.sponsor,
+        },
+    )
+    async with pool.begin() as conn:
+        await conn.execute(registered)
+        latest = await fetch_one(
+            conn,
+            select(agent_versions.c.version, agent_versions.c.manifest)
+            .where(agent_versions.c.agent_id == agent)
+            .order_by(agent_versions.c.version.desc())
+            .limit(1),
         )
-        cur = await conn.execute(
-            "SELECT version, manifest FROM agent_versions WHERE agent_id = %s "
-            "ORDER BY version DESC LIMIT 1",
-            (agent,),
-        )
-        latest = await cur.fetchone()
         version = latest["version"] if latest else 0
         if not latest or latest["manifest"] != manifest:
             version += 1
             await conn.execute(
-                "INSERT INTO agent_versions (agent_id, version, manifest, created_by, "
-                "approved_by, approved_at) VALUES (%s, %s, %s, %s, %s, now())",
-                (agent, version, Jsonb(manifest), manifest["sponsor"], BOOTSTRAP_APPROVER),
+                agent_versions.insert().values(
+                    agent_id=agent,
+                    version=version,
+                    manifest=manifest,
+                    created_by=manifest["sponsor"],
+                    approved_by=BOOTSTRAP_APPROVER,
+                    approved_at=func.now(),
+                )
             )
             await audit.append(
                 conn,
@@ -105,16 +124,28 @@ async def sync_agent(pool: Pool, manifest: dict[str, Any]) -> None:
                 detail={"version": version},
             )
         for source in manifest.get("sources", []):
+            held = exists().where(
+                grants.c.agent_id == agent,
+                grants.c.source_id == source,
+                grants.c.action.is_(None),
+                grants.c.revoked_at.is_(None),
+            )
+            values = select(
+                *(
+                    literal(v, Text)
+                    for v in (agent, source, manifest["sponsor"], BOOTSTRAP_APPROVER)
+                )
+            ).where(~held)
             await conn.execute(
-                "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-                "SELECT %s, %s, %s, %s WHERE NOT EXISTS (SELECT 1 FROM grants WHERE "
-                "agent_id = %s AND source_id = %s AND action IS NULL AND revoked_at IS NULL)",
-                (agent, source, manifest["sponsor"], BOOTSTRAP_APPROVER, agent, source),
+                grants.insert().from_select(
+                    ["agent_id", "source_id", "requested_by", "approved_by"], values
+                )
             )
         # Published by the pipeline that merged the manifest; the provisioner does the rest.
         await conn.execute(
-            "UPDATE agents SET status = 'published', published_version = %s WHERE id = %s",
-            (version, agent),
+            update(agents)
+            .where(agents.c.id == agent)
+            .values(status="published", published_version=version)
         )
     print(f"agent {agent}: version {version}, published")
 

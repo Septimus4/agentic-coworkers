@@ -25,10 +25,14 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
+from sqlalchemy import Integer, cast, func, select
+from sqlalchemy.dialects.postgresql import distinct_on
+
 from coworkers import telemetry
-from coworkers.audience import RESTRICTED_RUN
+from coworkers.audience import restricted
 from coworkers.store import queue
-from coworkers.store.db import Pool
+from coworkers.store.db import Pool, fetch_all
+from coworkers.store.tables import audit_events, runs
 
 MAX_CHECKS = 8
 VENUE = {"surface": "console", "sandbox": True, "restricted": False}
@@ -130,24 +134,42 @@ def grade(
     return ("passed" if ok else "failed"), held
 
 
-# The latest run of each check of one version, with what the audit log says it did.
-_LATEST = (
-    "SELECT DISTINCT ON (slot) r.id, r.principal, r.state, r.created_at, "  # noqa: S608
-    f"(r.venue->>'check')::int AS slot, {RESTRICTED_RUN} AS private, "
-    "ARRAY(SELECT e.detail->>'action' || ' ' || (e.detail->>'effect') FROM audit_events e "
-    "      WHERE e.run_id = r.id AND e.kind = 'decision' ORDER BY e.seq) AS decisions "
-    "FROM runs r WHERE r.agent_id = %s AND r.agent_version = %s AND r.venue ? 'check' "
-    "ORDER BY slot, r.created_at DESC"
-)
+def _latest(agent_id: str, version: int) -> Any:
+    """The latest run of each check of one version, with what the audit log says it did."""
+    slot = cast(runs.c.venue["check"].astext, Integer)
+    detail = audit_events.c.detail
+    decisions = (
+        select(detail["action"].astext + " " + detail["effect"].astext)
+        .where(audit_events.c.run_id == runs.c.id, audit_events.c.kind == "decision")
+        .order_by(audit_events.c.seq)
+        .scalar_subquery()
+    )
+    return (
+        select(
+            runs.c.id,
+            runs.c.principal,
+            runs.c.state,
+            runs.c.created_at,
+            slot.label("slot"),
+            restricted(runs).label("private"),
+            func.array(decisions).label("decisions"),
+        )
+        .ext(distinct_on(slot))
+        .where(
+            runs.c.agent_id == agent_id,
+            runs.c.agent_version == version,
+            runs.c.venue.has_key("check"),
+        )
+        .order_by(slot, runs.c.created_at.desc())
+    )
 
 
 async def report(pool: Pool, agent_id: str, version: int, manifest: Mapping[str, Any]) -> Report:
-    async with pool.connection() as conn:
-        cur = await conn.execute(_LATEST, (agent_id, version))
-        runs = {row["slot"]: row for row in await cur.fetchall()}
+    async with pool.begin() as conn:
+        latest = {row["slot"]: row for row in await fetch_all(conn, _latest(agent_id, version))}
     results = []
     for position, check in enumerate(checks_of(manifest)):
-        run = runs.get(position)
+        run = latest.get(position)
         if run is None:
             results.append(Result(check, "not run", tuple((e, None) for e in check.expect)))
             continue

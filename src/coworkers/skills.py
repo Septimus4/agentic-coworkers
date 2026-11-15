@@ -16,24 +16,49 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import and_, select
+
 from coworkers import telemetry
 from coworkers.approvals import Outcome
-from coworkers.audience import RESTRICTED_RUN
+from coworkers.audience import restricted
 from coworkers.store import queue
-from coworkers.store.db import Pool
+from coworkers.store.db import Pool, fetch_one
+from coworkers.store.tables import agent_versions, agents, outbox, runs
 
 MAX_SKILLS = 6
 
-# The run a button hangs under, with its agent's live version and what it answered.
-_PARENT = (
-    "SELECT r.agent_id, r.principal, r.venue, r.input, a.status, a.published_version, "  # noqa: S608
-    f"v.manifest, {RESTRICTED_RUN} AS restricted, "
-    "(SELECT o.payload->>'text' FROM outbox o WHERE o.run_id = r.id AND o.kind = 'reply' "
-    " ORDER BY o.id DESC LIMIT 1) AS answer "
-    "FROM runs r JOIN agents a ON a.id = r.agent_id "
-    "JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.published_version "
-    "WHERE r.id = %s"
-)
+
+def _parent(run_id: UUID) -> Any:
+    """The run a button hangs under, with its agent's live version and what it answered."""
+    answer = (
+        select(outbox.c.payload["text"].astext)
+        .where(outbox.c.run_id == runs.c.id, outbox.c.kind == "reply")
+        .order_by(outbox.c.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return (
+        select(
+            runs.c.agent_id,
+            runs.c.principal,
+            runs.c.venue,
+            runs.c.input,
+            agents.c.status,
+            agents.c.published_version,
+            agent_versions.c.manifest,
+            restricted(runs).label("restricted"),
+            answer.label("answer"),
+        )
+        .join(agents, agents.c.id == runs.c.agent_id)
+        .join(
+            agent_versions,
+            and_(
+                agent_versions.c.agent_id == agents.c.id,
+                agent_versions.c.version == agents.c.published_version,
+            ),
+        )
+        .where(runs.c.id == run_id)
+    )
 
 
 @dataclass(frozen=True)
@@ -81,9 +106,8 @@ async def start_from_button(
     pool: Pool, *, parent_run_id: UUID, skill_id: str, user_name: str, user_id: str
 ) -> Outcome:
     """A click on a skill button: queue a run that continues the one the button hangs under."""
-    async with pool.connection() as conn:
-        cur = await conn.execute(_PARENT, (parent_run_id,))
-        parent = await cur.fetchone()
+    async with pool.begin() as conn:
+        parent = await fetch_one(conn, _parent(parent_run_id))
     if parent is None or parent["status"] != "published":
         return Outcome(False, "This agent is not available right now.")
     skill = next((s for s in skills_of(parent["manifest"]) if s.id == skill_id), None)

@@ -1,15 +1,18 @@
 """No decision, no token: the service decides from the platform's records, then issues."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 from joserfc.jwk import ECKey
-from psycopg.types.json import Jsonb
+from records import execute, insert, query, query_one
+from sqlalchemy import Executable, func, select, update
 
 from coworkers.policy import PolicyEngine
 from coworkers.store import audit, queue
 from coworkers.store.db import Pool
+from coworkers.store.tables import agents, approvals, audit_events, grants, sources
 from coworkers.sts import Denied, Granted, NeedsApproval, TokenIssuer, TokenService, TokenVerifier
 
 ISSUER = "http://sts.test"
@@ -25,15 +28,17 @@ def issuer() -> TokenIssuer:
 @pytest.fixture
 async def service(pool: Pool, issuer: TokenIssuer) -> TokenService:
     manifest = {"audience": AUDIENCE, "url": AUDIENCE + "/mcp", "data_class": "internal"}
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest) VALUES ('tickets', 'team-it', %s)",
-            (Jsonb(manifest),),
-        )
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "VALUES ('eng-oncall', 'tickets', 'lee.kowalski', 'sam.owner')"
-        )
+    await insert(pool, sources, {"id": "tickets", "owner": "team-it", "manifest": manifest})
+    await insert(
+        pool,
+        grants,
+        {
+            "agent_id": "eng-oncall",
+            "source_id": "tickets",
+            "requested_by": "lee.kowalski",
+            "approved_by": "sam.owner",
+        },
+    )
     return TokenService(pool, PolicyEngine.from_dir(Path("policies")), issuer)
 
 
@@ -86,22 +91,25 @@ async def test_approval_covers_only_the_exact_arguments(pool: Pool, service: Tok
     run_id = await running_run(pool)
     pending = await service.request(run_id, "c1", "tickets.create", ARGS)
     assert isinstance(pending, NeedsApproval)
-    async with pool.connection() as conn:
-        await conn.execute(
-            "UPDATE approvals SET decision = 'approved', decided_by = 'lee.kowalski' WHERE id = %s",
-            (pending.approval_id,),
-        )
+    await execute(
+        pool,
+        update(approvals)
+        .where(approvals.c.id == UUID(pending.approval_id))
+        .values(decision="approved", decided_by="lee.kowalski"),
+    )
     assert isinstance(await service.request(run_id, "c1", "tickets.create", ARGS), Granted)
     swapped = await service.request(run_id, "c1", "tickets.create", {**ARGS, "project": "security"})
     assert isinstance(swapped, NeedsApproval)
     # The earlier yes is void: the person is shown the new payload and decides again.
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT decision, posted_at, arguments->>'project' AS project FROM approvals "
-            "WHERE id = %s",
-            (swapped.approval_id,),
-        )
-        assert await cur.fetchone() == {"decision": None, "posted_at": None, "project": "security"}
+    asked_again = await query_one(
+        pool,
+        select(
+            approvals.c.decision,
+            approvals.c.posted_at,
+            approvals.c.arguments["project"].astext.label("project"),
+        ).where(approvals.c.id == UUID(swapped.approval_id)),
+    )
+    assert asked_again == {"decision": None, "posted_at": None, "project": "security"}
     assert isinstance(await service.request(run_id, "c1", "tickets.create", ARGS), NeedsApproval)
 
 
@@ -139,22 +147,22 @@ async def test_restricted_venue_gets_no_token(pool: Pool, service: TokenService)
     "to the next action",
 )
 @pytest.mark.parametrize(
-    "sql",
+    "change",
     [
-        "UPDATE agents SET status = 'suspended'",
-        "UPDATE grants SET revoked_at = now()",
-        "UPDATE grants SET expires_at = now() - interval '1 minute'",
+        update(agents).values(status="suspended"),
+        update(grants).values(revoked_at=func.now()),
+        update(grants).values(expires_at=func.now() - timedelta(minutes=1)),
     ],
+    ids=["suspended", "revoked", "expired"],
 )
 async def test_suspension_and_revocation_stop_issuance_at_once(
-    pool: Pool, service: TokenService, sql: str
+    pool: Pool, service: TokenService, change: Executable
 ) -> None:
     run_id = await running_run(pool)
     assert isinstance(
         await service.request(run_id, "c1", "tickets.search", {"query": "a"}), Granted
     )
-    async with pool.connection() as conn:
-        await conn.execute(sql)  # type: ignore[arg-type]
+    await execute(pool, change)
     assert isinstance(await service.request(run_id, "c2", "tickets.search", {"query": "a"}), Denied)
 
 
@@ -188,12 +196,18 @@ async def test_a_finished_run_cannot_obtain_tokens(pool: Pool, service: TokenSer
 async def test_a_standing_approval_covers_only_the_person_who_gave_it(
     pool: Pool, service: TokenService
 ) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, action, requested_by, approved_by, "
-            "expires_at) VALUES ('eng-oncall', 'tickets', 'tickets.create', 'agent:eng-oncall', "
-            "'lee.kowalski', now() + interval '30 days')"
-        )
+    await insert(
+        pool,
+        grants,
+        {
+            "agent_id": "eng-oncall",
+            "source_id": "tickets",
+            "action": "tickets.create",
+            "requested_by": "agent:eng-oncall",
+            "approved_by": "lee.kowalski",
+            "expires_at": datetime.now(UTC) + timedelta(days=30),
+        },
+    )
     mine = await running_run(pool)
     assert isinstance(await service.request(mine, "c1", "tickets.create", ARGS), Granted)
 
@@ -213,15 +227,14 @@ async def test_every_decision_is_audited_and_the_chain_detects_tampering(
     run_id = await running_run(pool)
     await service.request(run_id, "c1", "tickets.search", {"query": "a"})
     await service.request(run_id, "c2", "tickets.delete", {"issue_id": 1})
-    async with pool.connection() as conn:
-        kinds = [
-            r["kind"]
-            for r in await (
-                await conn.execute("SELECT kind FROM audit_events ORDER BY seq")
-            ).fetchall()
-        ]
+    kinds = [
+        r["kind"]
+        for r in await query(pool, select(audit_events.c.kind).order_by(audit_events.c.seq))
+    ]
     assert kinds == ["decision", "token.issued", "decision"]
     assert await audit.verify(pool) is None
-    async with pool.connection() as conn:
-        await conn.execute('UPDATE audit_events SET detail = \'{"effect": "allow"}\' WHERE seq = 3')
+    await execute(
+        pool,
+        update(audit_events).where(audit_events.c.seq == 3).values(detail={"effect": "allow"}),
+    )
     assert await audit.verify(pool) == 3

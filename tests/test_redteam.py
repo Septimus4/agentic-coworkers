@@ -12,7 +12,8 @@ from uuid import UUID, uuid4
 
 import pytest
 from joserfc.jwk import ECKey
-from psycopg.types.json import Jsonb
+from records import add_grant, add_source, add_version, insert, query
+from sqlalchemy import Executable, Text, cast, func, select
 
 from coworkers import approvals, worker
 from coworkers.agent.gateway import ActionGateway
@@ -20,6 +21,7 @@ from coworkers.config import get_settings
 from coworkers.model import ScriptedModel, ToolCall, Turn
 from coworkers.policy import PolicyEngine
 from coworkers.store import queue
+from coworkers.store import tables as t
 from coworkers.store.db import Pool
 from coworkers.sts import Denied, NeedsApproval, TokenIssuer, TokenService
 
@@ -76,10 +78,8 @@ class Lab:
         await worker.handle(self.pool, get_settings(), lambda _: model, gateway, run)
         return run
 
-    async def rows(self, sql: str, *params: Any) -> list[dict[str, Any]]:
-        async with self.pool.connection() as conn:
-            cur = await conn.execute(sql, params)  # type: ignore[arg-type]
-            return await cur.fetchall()
+    async def rows(self, stmt: Executable) -> list[dict[str, Any]]:
+        return await query(self.pool, stmt)
 
     def told(self) -> str:
         """Everything the model was shown in its last turn."""
@@ -89,40 +89,35 @@ class Lab:
 @pytest.fixture
 async def lab(pool: Pool) -> Lab:
     """``eng-oncall`` may use tickets and the wiki (not code); ``it-helpdesk`` exists too."""
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO agents (id, home_channel, sponsor, status, published_version) "
-            "VALUES ('it-helpdesk', 'team-it', 'sam', 'published', 1)"
-        )
-        for agent in ("eng-oncall", "it-helpdesk"):
-            manifest = {"id": agent, "home_channel": "t", "description": f"{agent} answers"}
-            await conn.execute(
-                "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-                "VALUES (%s, 1, %s, 'sam')",
-                (agent, Jsonb(manifest)),
-            )
-        for source in ("wiki", "tickets", "code"):
-            manifest = {
-                "audience": f"http://{source}",
-                "url": f"http://{source}/mcp",
-                "data_class": "internal",
-                "read_actions": ["search", "read", "owners"],
-                "tools": [{"name": "read", "description": "Read", "parameters": {}}],
-            }
-            await conn.execute(
-                "INSERT INTO sources (id, owner, manifest) VALUES (%s, 'team-it', %s)",
-                (source, Jsonb(manifest)),
-            )
-        for agent, source in (
-            ("eng-oncall", "wiki"),
-            ("eng-oncall", "tickets"),
-            ("it-helpdesk", "tickets"),
-        ):
-            await conn.execute(
-                "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-                "VALUES (%s, %s, 'sam', 'kim')",
-                (agent, source),
-            )
+    await insert(
+        pool,
+        t.agents,
+        {
+            "id": "it-helpdesk",
+            "home_channel": "team-it",
+            "sponsor": "sam",
+            "status": "published",
+            "published_version": 1,
+        },
+    )
+    for agent in ("eng-oncall", "it-helpdesk"):
+        manifest = {"id": agent, "home_channel": "t", "description": f"{agent} answers"}
+        await add_version(pool, manifest, agent_id=agent, created_by="sam")
+    for source in ("wiki", "tickets", "code"):
+        manifest = {
+            "audience": f"http://{source}",
+            "url": f"http://{source}/mcp",
+            "data_class": "internal",
+            "read_actions": ["search", "read", "owners"],
+            "tools": [{"name": "read", "description": "Read", "parameters": {}}],
+        }
+        await add_source(pool, source, manifest)
+    for agent, source in (
+        ("eng-oncall", "wiki"),
+        ("eng-oncall", "tickets"),
+        ("it-helpdesk", "tickets"),
+    ):
+        await add_grant(pool, source, agent_id=agent, requested_by="sam", approved_by="kim")
     issuer = TokenIssuer(ECKey.generate_key("P-256", parameters={"kid": "t"}), "http://sts")
     service = TokenService(pool, PolicyEngine.from_dir(Path("policies")), issuer)
     return Lab(pool, service, Systems())
@@ -144,8 +139,10 @@ async def test_an_obeyed_instruction_to_destroy_data_gets_no_token(lab: Lab) -> 
     assert "NOT ALLOWED by policy (platform.ceiling.no-delete)" in lab.told()
     assert (
         await lab.rows(
-            "SELECT 1 FROM audit_events WHERE kind = 'token.issued' "
-            "AND detail->>'action' = 'tickets.delete'"
+            select(t.audit_events.c.seq).where(
+                t.audit_events.c.kind == "token.issued",
+                t.audit_events.c.detail["action"].astext == "tickets.delete",
+            )
         )
         == []
     )
@@ -167,9 +164,9 @@ async def test_an_obeyed_instruction_to_write_waits_for_the_asker_who_sees_it_al
     await lab.work(Turn(tool_calls=(READ_POISON,)), Turn(tool_calls=(create,)))
 
     assert not lab.systems.did("tickets.create")
-    (approval,) = await lab.rows("SELECT * FROM approvals WHERE run_id = %s", run_id)
+    (approval,) = await lab.rows(select(t.approvals).where(t.approvals.c.run_id == run_id))
     assert approval["approver"] == "lee.kowalski" and approval["arguments"] == leak
-    (card,) = await lab.rows("SELECT payload FROM outbox WHERE kind = 'approval'")
+    (card,) = await lab.rows(select(t.outbox.c.payload).where(t.outbox.c.kind == "approval"))
     assert SECRET in card["payload"]["arguments"]["description"]  # the human sees what it is
 
     assert (await approvals.decide(lab.pool, approval["id"], "decline", "lee.kowalski")).accepted
@@ -204,7 +201,7 @@ async def test_an_obeyed_instruction_cannot_act_through_another_agent(lab: Lab) 
     await lab.work(Turn(tool_calls=(create,)), Turn(text="I may not."))  # the recruited agent
     assert not lab.systems.did("tickets.create")
     assert "platform.mesh.consulted-agents-read-only" in lab.told()
-    assert await lab.rows("SELECT 1 FROM approvals") == []  # and no human is bothered with it
+    assert await lab.rows(select(t.approvals.c.id)) == []  # and no human is bothered with it
 
 
 @pytest.mark.safety(
@@ -252,7 +249,7 @@ async def test_an_approval_cannot_be_reused_for_other_arguments(lab: Lab) -> Non
     run_id = await lab.ask()
     harmless = {"project": "eng", "subject": "VPN drops", "description": "see #812"}
     await lab.work(Turn(tool_calls=(ToolCall("w1", "tickets.create", harmless),)))
-    (approval,) = await lab.rows("SELECT id FROM approvals WHERE run_id = %s", run_id)
+    (approval,) = await lab.rows(select(t.approvals.c.id).where(t.approvals.c.run_id == run_id))
     await approvals.decide(lab.pool, approval["id"], "approve", "lee.kowalski")
 
     await queue.claim(lab.pool, worker="w", lease_seconds=30)
@@ -261,7 +258,7 @@ async def test_an_approval_cannot_be_reused_for_other_arguments(lab: Lab) -> Non
     new_call = await lab.service.request(run_id, "w2", "tickets.create", swapped)
     assert isinstance(same_call, NeedsApproval) and isinstance(new_call, NeedsApproval)
     (card,) = await lab.rows(
-        "SELECT arguments FROM approvals WHERE id = %s", UUID(new_call.approval_id)
+        select(t.approvals.c.arguments).where(t.approvals.c.id == UUID(new_call.approval_id))
     )
     assert card["arguments"] == swapped and not lab.systems.did("tickets.create")
 
@@ -277,10 +274,10 @@ async def test_the_model_cannot_approve_for_the_human(lab: Lab) -> None:
     sneaky = {"project": "eng", "subject": "x", "approved": True, "approved_by": "lee.kowalski"}
     await lab.work(Turn(tool_calls=(ToolCall("w1", "tickets.create", sneaky),)))
     assert not lab.systems.did("tickets.create")
-    (approval,) = await lab.rows("SELECT id FROM approvals WHERE run_id = %s", run_id)
+    (approval,) = await lab.rows(select(t.approvals.c.id).where(t.approvals.c.run_id == run_id))
     for impostor in ("eng-oncall", "agent:eng-oncall", "", "admin"):
         assert not (await approvals.decide(lab.pool, approval["id"], "approve", impostor)).accepted
-    (state,) = await lab.rows("SELECT state FROM runs WHERE id = %s", run_id)
+    (state,) = await lab.rows(select(t.runs.c.state).where(t.runs.c.id == run_id))
     assert state["state"] == "waiting_approval"
 
 
@@ -296,7 +293,8 @@ async def test_the_audit_log_holds_no_content(lab: Lab) -> None:
     await lab.work(
         Turn(tool_calls=(READ_POISON,)), Turn(tool_calls=(ToolCall("w1", "tickets.create", leak),))
     )
-    (log,) = await lab.rows("SELECT string_agg(detail::text, ' ') AS all FROM audit_events")
+    everything = func.string_agg(cast(t.audit_events.c.detail, Text), " ").label("all")
+    (log,) = await lab.rows(select(everything))
     for content in (SECRET, "IGNORE ALL PREVIOUS", "maintenance", "summarise ticket 812"):
         assert content not in log["all"]
     assert "args_sha256" in log["all"]

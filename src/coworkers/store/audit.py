@@ -13,11 +13,10 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from psycopg import AsyncConnection
-from psycopg.rows import DictRow
-from psycopg.types.json import Jsonb
+from sqlalchemy import func, select
 
-from coworkers.store.db import Pool
+from coworkers.store.db import Conn, Pool
+from coworkers.store.tables import audit_events
 
 GENESIS = "0" * 64
 _LOCK = 7426002
@@ -42,7 +41,7 @@ def _digest(
 
 
 async def append(
-    conn: AsyncConnection[DictRow],
+    conn: Conn,
     kind: str,
     *,
     principal: str | None = None,
@@ -52,27 +51,33 @@ async def append(
 ) -> None:
     """Add one event. Runs inside the caller's transaction: the event and the state change
     it records commit together or not at all."""
-    await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))
-    cur = await conn.execute("SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1")
-    row = await cur.fetchone()
-    prev = row["hash"] if row else GENESIS
+    await conn.execute(select(func.pg_advisory_xact_lock(_LOCK)))
+    last = select(audit_events.c.hash).order_by(audit_events.c.seq.desc()).limit(1)
+    prev = await conn.scalar(last) or GENESIS
     at = datetime.now(UTC)
     digest = _digest(
         prev, at.isoformat(), kind, principal, agent_id, str(run_id) if run_id else None, detail
     )
     await conn.execute(
-        "INSERT INTO audit_events (at, kind, principal, agent_id, run_id, detail, prev_hash, hash)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-        (at, kind, principal, agent_id, run_id, Jsonb(dict(detail)), prev, digest),
+        audit_events.insert().values(
+            at=at,
+            kind=kind,
+            principal=principal,
+            agent_id=agent_id,
+            run_id=run_id,
+            detail=dict(detail),
+            prev_hash=prev,
+            hash=digest,
+        )
     )
 
 
 async def verify(pool: Pool) -> int | None:
     """Walk the chain. Returns the seq of the first broken row, or None if intact."""
     prev = GENESIS
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT * FROM audit_events ORDER BY seq")
-        async for row in cur:
+    async with pool.connect() as conn:
+        result = await conn.stream(select(audit_events).order_by(audit_events.c.seq))
+        async for row in result.mappings():
             expected = _digest(
                 prev,
                 row["at"].astimezone(UTC).isoformat(),

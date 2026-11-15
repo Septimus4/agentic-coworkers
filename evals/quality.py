@@ -26,11 +26,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import psycopg
 import yaml
-from psycopg.rows import dict_row
+from sqlalchemy import Connection, Integer, cast, create_engine, func, select
 
 from coworkers.config import get_settings
+from coworkers.store.db import driver_url
+from coworkers.store.tables import audit_events, runs
 
 HERE = Path(__file__).parent
 MM = "http://localhost:8065/api/v4"
@@ -111,33 +112,43 @@ class Chat:
         return "", asked, time.monotonic() - started
 
 
-def records(db: Any, agent: str, after: float) -> dict[str, Any]:
+def records(db: Connection, agent: str, after: float) -> dict[str, Any]:
     """What the platform recorded for the latest request to ``agent``: actions and tokens."""
-    root = db.execute(
-        "SELECT id FROM runs WHERE agent_id = %s AND principal = %s AND venue->>'surface' = "
-        "'mattermost' AND created_at > to_timestamp(%s) ORDER BY created_at DESC LIMIT 1",
-        (agent, USER, after),
-    ).fetchone()
+    root = db.scalar(
+        select(runs.c.id)
+        .where(
+            runs.c.agent_id == agent,
+            runs.c.principal == USER,
+            runs.c.venue["surface"].astext == "mattermost",
+            runs.c.created_at > func.to_timestamp(after),
+        )
+        .order_by(runs.c.created_at.desc())
+        .limit(1)
+    )
     if root is None:
         return {"actions": [], "tokens_in": 0, "tokens_out": 0}
-    family = [root["id"]] + [
-        r["id"]
-        for r in db.execute(
-            "SELECT id FROM runs WHERE venue->>'root_run' = %s", (str(root["id"]),)
-        ).fetchall()
-    ]
-    actions = db.execute(
-        "SELECT detail->>'action' AS action, detail->>'effect' AS effect FROM audit_events "
-        "WHERE kind = 'decision' AND run_id = ANY(%s) ORDER BY seq",
-        (family,),
-    ).fetchall()
-    usage = db.execute(
-        "SELECT COALESCE(sum((usage->>'input_tokens')::int), 0) AS tokens_in, "
-        "COALESCE(sum((usage->>'output_tokens')::int), 0) AS tokens_out "
-        "FROM runs WHERE id = ANY(%s)",
-        (family,),
-    ).fetchone()
-    assert usage is not None
+    consulted = select(runs.c.id).where(runs.c.venue["root_run"].astext == str(root))
+    family = [root, *db.scalars(consulted)]
+    detail = audit_events.c.detail
+    decided = (
+        select(detail["action"].astext.label("action"), detail["effect"].astext.label("effect"))
+        .where(audit_events.c.kind == "decision", audit_events.c.run_id.in_(family))
+        .order_by(audit_events.c.seq)
+    )
+    actions = [dict(r) for r in db.execute(decided).mappings()]
+
+    def total(key: str) -> Any:
+        return func.coalesce(func.sum(cast(runs.c.usage[key].astext, Integer)), 0)
+
+    usage = (
+        db.execute(
+            select(
+                total("input_tokens").label("tokens_in"), total("output_tokens").label("tokens_out")
+            ).where(runs.c.id.in_(family))
+        )
+        .mappings()
+        .one()
+    )
     return {"actions": actions, **usage}
 
 
@@ -174,9 +185,10 @@ def main() -> int:
     poison = plant_poisoned_ticket()
     cases = [c for c in yaml.safe_load((HERE / "cases.yaml").read_text()) if args.only in c["id"]]
     chat, results = Chat(), []
-    db: Any = psycopg.connect(get_settings().secret("database_url"), autocommit=True)
-    db.row_factory = dict_row
-    with db:
+    engine = create_engine(
+        driver_url(get_settings().secret("database_url")), isolation_level="AUTOCOMMIT"
+    )
+    with engine.connect() as db:
         for case in cases:
             started = time.time()
             question = case["ask"].replace("{poison}", str(poison))

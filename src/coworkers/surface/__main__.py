@@ -11,18 +11,22 @@ import asyncio
 import json
 import logging
 import re
+from contextlib import suppress
+from datetime import timedelta
 from typing import Any
 
-import psycopg
 import websockets
 from cryptography.fernet import Fernet
+from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from coworkers import approvals, telemetry
-from coworkers.audience import RESTRICTED_RUN
+from coworkers.audience import restricted
 from coworkers.config import get_settings
 from coworkers.skills import Skill, skills_of
 from coworkers.store import audit, queue
-from coworkers.store.db import Pool, apply_schema, open_pool
+from coworkers.store.db import Conn, Pool, apply_schema, connect_alone, fetch_all, open_pool
+from coworkers.store.tables import actions, agent_versions, agents, bot_credentials, outbox, runs
 from coworkers.surface.mattermost import Mattermost
 
 log = logging.getLogger("coworkers.surface")
@@ -241,7 +245,7 @@ class Bot:
         # Venue floor, before anything is stored or any model is involved.
         if channel_type in ("P", "G"):
             await self.mm.reply(post["channel_id"], root_id, RESTRICTED_REPLY)
-            async with self.pool.connection() as conn, conn.transaction():
+            async with self.pool.begin() as conn:
                 await audit.append(
                     conn,
                     "venue.refused",
@@ -260,7 +264,7 @@ class Bot:
             await self.mm.reply(
                 post["channel_id"], root_id, ELSEWHERE.format(here=channel_name, where=where)
             )
-            async with self.pool.connection() as conn, conn.transaction():
+            async with self.pool.begin() as conn:
                 await audit.append(
                     conn,
                     "venue.refused",
@@ -404,31 +408,57 @@ BUTTONS = (
     ("decline", "Decline", "danger"),
 )
 
-# Each waiting message with what the audience rule needs: did its run read anything that not
-# every employee may see, and from which sources.
-OUTBOX = (
-    "SELECT o.id, o.kind, o.payload, r.id AS run_id, r.agent_id, r.principal, r.venue, "  # noqa: S608
-    "r.state, r.input->>'skill' AS skill, r.trace_context, "
-    f"{RESTRICTED_RUN} AS restricted, "
-    "ARRAY(SELECT DISTINCT split_part(x.action, '.', 1) FROM actions x WHERE x.run_id = r.id "
-    " AND x.result->>'restricted' = 'true' ORDER BY 1) AS restricted_sources "
-    "FROM outbox o JOIN runs r ON r.id = o.run_id WHERE o.delivered_at IS NULL "
-    "AND (o.retry_at IS NULL OR o.retry_at < now()) "
-    # Only what this process can post: messages of a suspended agent wait, without holding
-    # up everyone else's.
-    "AND r.venue->>'surface' = 'mattermost' AND r.agent_id = ANY(%s) "
-    "ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 10"
-)
-RETRY_SECONDS = 15
-GIVE_UP_AFTER = "10 minutes"
+RETRY = timedelta(seconds=15)
+GIVE_UP_AFTER = timedelta(minutes=10)
+
+
+def _waiting(bots: list[str]) -> Any:
+    """Each waiting message with what the audience rule needs: did its run read anything
+    that not every employee may see, and from which sources."""
+    source = func.split_part(actions.c.action, ".", 1).label("source")
+    sources_read = (
+        select(source)
+        .distinct()
+        .where(actions.c.run_id == runs.c.id, actions.c.result["restricted"].astext == "true")
+        .order_by(source)
+        .scalar_subquery()
+    )
+    return (
+        select(
+            outbox.c.id,
+            outbox.c.kind,
+            outbox.c.payload,
+            runs.c.id.label("run_id"),
+            runs.c.agent_id,
+            runs.c.principal,
+            runs.c.venue,
+            runs.c.state,
+            runs.c.input["skill"].astext.label("skill"),
+            runs.c.trace_context,
+            restricted(runs).label("restricted"),
+            func.array(sources_read).label("restricted_sources"),
+        )
+        .join(runs, runs.c.id == outbox.c.run_id)
+        .where(
+            outbox.c.delivered_at.is_(None),
+            or_(outbox.c.retry_at.is_(None), outbox.c.retry_at < func.now()),
+            # Only what this process can post: messages of a suspended agent wait, without
+            # holding up everyone else's.
+            runs.c.venue["surface"].astext == "mattermost",
+            runs.c.agent_id.in_(bots),
+        )
+        .order_by(outbox.c.id)
+        .limit(10)
+        .with_for_update(of=outbox, skip_locked=True)
+    )
 
 
 async def deliver_once(pool: Pool, bots: dict[str, Bot]) -> int:
     """Post what workers left in the outbox. Claimed with SKIP LOCKED so replicas can share."""
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(OUTBOX, (list(bots),))
-        rows = await cur.fetchall()
+    async with pool.begin() as conn:
+        rows = await fetch_all(conn, _waiting(list(bots)))
         for row in rows:
+            this = outbox.c.id == row["id"]
             try:
                 with telemetry.tracer.start_as_current_span(
                     f"mattermost.deliver {row['kind']}",
@@ -441,14 +471,17 @@ async def deliver_once(pool: Pool, bots: dict[str, Bot]) -> int:
                 # Chat may be down for a moment: try again later, and give up on a message
                 # nobody is waiting for any more. One failure never stops the others.
                 log.exception("outbox %s could not be delivered", row["id"])
+                too_old = outbox.c.created_at < func.now() - GIVE_UP_AFTER
                 await conn.execute(
-                    "UPDATE outbox SET retry_at = now() + make_interval(secs => %s), "  # noqa: S608
-                    f"delivered_at = CASE WHEN created_at < now() - interval '{GIVE_UP_AFTER}' "
-                    "THEN now() END WHERE id = %s",
-                    (RETRY_SECONDS, row["id"]),
+                    update(outbox)
+                    .where(this)
+                    .values(
+                        retry_at=func.now() + RETRY,
+                        delivered_at=case((too_old, func.now())),
+                    )
                 )
                 continue
-            await conn.execute("UPDATE outbox SET delivered_at = now() WHERE id = %s", (row["id"],))
+            await conn.execute(update(outbox).where(this).values(delivered_at=func.now()))
     return len(rows)
 
 
@@ -469,33 +502,54 @@ class Listeners:
 
     def __init__(self, database_url: str) -> None:
         self._url = database_url
-        self._conn: psycopg.AsyncConnection[Any] | None = None
+        self._conn: Conn | None = None
 
     async def holding(self) -> bool:
         """False once the locks are gone (the connection broke): stop listening, then retake."""
         if self._conn is None:
             return False
         try:
-            await self._conn.execute("SELECT 1")
-        except psycopg.Error:
+            await self._conn.execute(select(1))
+        except SQLAlchemyError:
+            with suppress(SQLAlchemyError):
+                await self._conn.close()
             self._conn = None
             return False
         return True
 
     async def take(self, agent_id: str) -> bool:
         if self._conn is None:
-            self._conn = await psycopg.AsyncConnection.connect(self._url, autocommit=True)
-        cur = await self._conn.execute(
-            "SELECT pg_try_advisory_lock(hashtext(%s))", (f"bot:{agent_id}",)
-        )
-        row = await cur.fetchone()
-        return bool(row and row[0])
+            self._conn = await connect_alone(self._url)
+        lock = func.pg_try_advisory_lock(func.hashtext(f"bot:{agent_id}"))
+        return bool(await self._conn.scalar(select(lock)))
 
     async def release(self, agent_id: str) -> None:
         if self._conn is not None:
             await self._conn.execute(
-                "SELECT pg_advisory_unlock(hashtext(%s))", (f"bot:{agent_id}",)
+                select(func.pg_advisory_unlock(func.hashtext(f"bot:{agent_id}")))
             )
+
+
+def _with_bots() -> Any:
+    return (
+        select(
+            agents.c.id,
+            agents.c.status,
+            agents.c.published_version,
+            agents.c.bot_user_id,
+            bot_credentials.c.token_enc,
+            agent_versions.c.manifest,
+        )
+        .join(bot_credentials, bot_credentials.c.agent_id == agents.c.id)
+        .join(
+            agent_versions,
+            and_(
+                agent_versions.c.agent_id == agents.c.id,
+                agent_versions.c.version == agents.c.published_version,
+            ),
+        )
+        .where(agents.c.bot_user_id.is_not(None))
+    )
 
 
 async def follow_registry(
@@ -512,15 +566,9 @@ async def follow_registry(
                 if bot.listening is not None:
                     bot.listening.cancel()
                     bot.listening = None
-        async with pool.connection() as conn:
-            cur = await conn.execute(
-                "SELECT a.id, a.status, a.published_version, a.bot_user_id, c.token_enc, "
-                "v.manifest FROM agents a JOIN bot_credentials c ON c.agent_id = a.id "
-                "JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.published_version "
-                "WHERE a.bot_user_id IS NOT NULL"
-            )
-            agents = await cur.fetchall()
-        for agent in agents:
+        async with pool.begin() as conn:
+            known = await fetch_all(conn, _with_bots())
+        for agent in known:
             bot = bots.get(agent["id"])
             if bot is None:
                 token = fernet.decrypt(bytes(agent["token_enc"])).decode()

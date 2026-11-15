@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+from datetime import timedelta
 from functools import lru_cache
 from typing import Annotated, Any
 from urllib.parse import urlencode, urlsplit
@@ -17,11 +18,13 @@ from urllib.parse import urlencode, urlsplit
 from authlib.integrations.starlette_client import OAuth, OAuthError
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
-from psycopg.types.json import Jsonb
+from sqlalchemy import delete, func, select
 
 from coworkers.config import Settings, get_settings
 from coworkers.console.access import User
 from coworkers.store import audit
+from coworkers.store.db import fetch_one
+from coworkers.store.tables import console_sessions
 
 SESSION_HOURS = 8
 COOKIE = "coworkers_session"
@@ -97,20 +100,20 @@ async def callback(request: Request) -> Response:
     claims = token["userinfo"]
     username = claims["preferred_username"]
     session_id = secrets.token_urlsafe(32)
-    async with request.app.state.pool.connection() as conn, conn.transaction():
-        await conn.execute("DELETE FROM console_sessions WHERE expires_at < now()")
+    async with request.app.state.pool.begin() as conn:
         await conn.execute(
-            "INSERT INTO console_sessions (id_hash, username, name, groups, id_token, csrf, "
-            "expires_at) VALUES (%s, %s, %s, %s, %s, %s, now() + make_interval(hours => %s))",
-            (
-                _hash(session_id),
-                username,
-                claims.get("name") or username,
-                Jsonb(list(claims.get("groups", []))),
-                token["id_token"],
-                secrets.token_urlsafe(24),
-                SESSION_HOURS,
-            ),
+            delete(console_sessions).where(console_sessions.c.expires_at < func.now())
+        )
+        await conn.execute(
+            console_sessions.insert().values(
+                id_hash=_hash(session_id),
+                username=username,
+                name=claims.get("name") or username,
+                groups=list(claims.get("groups", [])),
+                id_token=token["id_token"],
+                csrf=secrets.token_urlsafe(24),
+                expires_at=func.now() + timedelta(hours=SESSION_HOURS),
+            )
         )
         await audit.append(conn, "console.signed-in", principal=username, detail={})
     target = request.session.pop("next", "/")
@@ -123,12 +126,11 @@ async def _session(request: Request) -> dict[str, Any] | None:
     session_id = request.session.get("sid")
     if not session_id:
         return None
-    async with request.app.state.pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT * FROM console_sessions WHERE id_hash = %s AND expires_at > now()",
-            (_hash(session_id),),
-        )
-        return await cur.fetchone()
+    live = select(console_sessions).where(
+        console_sessions.c.id_hash == _hash(session_id), console_sessions.c.expires_at > func.now()
+    )
+    async with request.app.state.pool.begin() as conn:
+        return await fetch_one(conn, live)
 
 
 def _user(row: dict[str, Any], settings: Settings) -> User:
@@ -166,8 +168,10 @@ Actor = Annotated[User, Depends(acting_user)]
 @router.post("/logout")
 async def logout(request: Request, user: Actor) -> Response:
     row = await _session(request)
-    async with request.app.state.pool.connection() as conn:
-        await conn.execute("DELETE FROM console_sessions WHERE username = %s", (user.username,))
+    async with request.app.state.pool.begin() as conn:
+        await conn.execute(
+            delete(console_sessions).where(console_sessions.c.username == user.username)
+        )
     request.session.clear()
     # End the IdP session too, or the next visit would sign straight back in.
     metadata = await _idp().load_server_metadata()

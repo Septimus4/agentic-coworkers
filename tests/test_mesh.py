@@ -8,16 +8,30 @@ from uuid import UUID, uuid4
 
 import pytest
 from joserfc.jwk import ECKey
-from psycopg.types.json import Jsonb
+from records import execute, insert, query, query_one, scalar
+from sqlalchemy import Float, cast, func, select, update
+from sqlalchemy.dialects.postgresql import ARRAY, REAL
 
 from coworkers import mesh, worker
 from coworkers.agent.gateway import ActionGateway
+from coworkers.audience import restricted
 from coworkers.config import get_settings
 from coworkers.mesh import Delegated
 from coworkers.model import ScriptedModel, ToolCall, Turn
 from coworkers.policy import Effect, PolicyEngine, Request
 from coworkers.store import queue
 from coworkers.store.db import Pool
+from coworkers.store.tables import (
+    actions,
+    agent_index,
+    agent_versions,
+    agents,
+    audit_events,
+    grants,
+    outbox,
+    runs,
+    sources,
+)
 from coworkers.sts import Denied, Granted, TokenIssuer, TokenService, TokenVerifier
 
 POLICIES = Path("policies")
@@ -117,42 +131,61 @@ class Systems:
 @pytest.fixture
 async def world(pool: Pool) -> tuple[TokenService, TokenIssuer, Systems]:
     """Front door ``foo`` (no sources) and ``deal-desk`` (wiki, tickets, code)."""
-    async with pool.connection() as conn:
-        for agent, team in (
-            ("foo", "team-eng-internal-tools"),
-            ("deal-desk", "team-deal-desk-team"),
-        ):
-            await conn.execute(
-                "INSERT INTO agents (id, home_channel, sponsor, status, published_version) "
-                "VALUES (%s, %s, 'sam', 'published', 1)",
-                (agent, team),
-            )
-        for agent in ("foo", "deal-desk", "eng-oncall"):
-            manifest = {"id": agent, "home_channel": "t", "description": f"{agent} answers"}
-            await conn.execute(
-                "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-                "VALUES (%s, 1, %s, 'sam')",
-                (agent, Jsonb(manifest)),
-            )
-        for source in ("wiki", "tickets", "code"):
-            manifest = {
-                "audience": f"http://{source}",
-                "url": f"http://{source}/mcp",
-                "data_class": "internal",
-                "read_actions": ["search", "read"],
-                "tools": [{"name": "search", "description": "Search", "parameters": {}}],
+    await insert(
+        pool,
+        agents,
+        *(
+            {
+                "id": agent,
+                "home_channel": team,
+                "sponsor": "sam",
+                "status": "published",
+                "published_version": 1,
             }
-            await conn.execute(
-                "INSERT INTO sources (id, owner, manifest) VALUES (%s, 'team-it', %s)",
-                (source, Jsonb(manifest)),
+            for agent, team in (
+                ("foo", "team-eng-internal-tools"),
+                ("deal-desk", "team-deal-desk-team"),
             )
-            await conn.execute(
-                "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-                "VALUES ('deal-desk', %s, 'sam', 'kim')",
-                (source,),
-            )
+        ),
+    )
+    await insert(
+        pool,
+        agent_versions,
+        *(
+            {
+                "agent_id": agent,
+                "version": 1,
+                "manifest": {"id": agent, "home_channel": "t", "description": f"{agent} answers"},
+                "created_by": "sam",
+            }
+            for agent in ("foo", "deal-desk", "eng-oncall")
+        ),
+    )
+    for source in ("wiki", "tickets", "code"):
+        manifest = {
+            "audience": f"http://{source}",
+            "url": f"http://{source}/mcp",
+            "data_class": "internal",
+            "read_actions": ["search", "read"],
+            "tools": [{"name": "search", "description": "Search", "parameters": {}}],
+        }
+        await insert(pool, sources, {"id": source, "owner": "team-it", "manifest": manifest})
+        await insert(
+            pool,
+            grants,
+            {
+                "agent_id": "deal-desk",
+                "source_id": source,
+                "requested_by": "sam",
+                "approved_by": "kim",
+            },
+        )
     issuer = TokenIssuer(ECKey.generate_key("P-256", parameters={"kid": "t"}), "http://sts")
     return TokenService(pool, PolicyEngine.from_dir(POLICIES), issuer), issuer, Systems()
+
+
+def ledger_of(run_id: UUID, action: str) -> Any:
+    return select(actions.c.result).where(actions.c.run_id == run_id, actions.c.action == action)
 
 
 async def ask(pool: Pool, agent: str = "foo") -> UUID:
@@ -180,11 +213,9 @@ async def work(pool: Pool, service: TokenService, systems: Systems, *turns: Turn
 
 
 async def state(pool: Pool, run_id: UUID) -> str:
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT state FROM runs WHERE id = %s", (run_id,))
-        row = await cur.fetchone()
-    assert row is not None
-    return row["state"]
+    found = await scalar(pool, select(runs.c.state).where(runs.c.id == run_id))
+    assert found is not None
+    return found
 
 
 @pytest.mark.safety(
@@ -220,16 +251,13 @@ async def test_one_agent_consults_another_for_the_same_person(
     # Its answer lands in the asker's ledger and wakes it; nothing went to chat for the child.
     assert await state(pool, parent) == "queued"
     await work(pool, service, systems, Turn(text="The deal desk says: 15% needs the VP Sales."))
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT r.agent_id, o.payload->>'text' AS text "
-            "FROM outbox o JOIN runs r ON r.id = o.run_id"
-        )
-        delivered = await cur.fetchall()
-        cur = await conn.execute(
-            "SELECT result FROM actions WHERE run_id = %s AND action = 'agents.ask'", (parent,)
-        )
-        ledger = await cur.fetchone()
+    delivered = await query(
+        pool,
+        select(runs.c.agent_id, outbox.c.payload["text"].astext.label("text")).join(
+            runs, runs.c.id == outbox.c.run_id
+        ),
+    )
+    ledger = await query_one(pool, ledger_of(parent, "agents.ask"))
     assert delivered == [{"agent_id": "foo", "text": "The deal desk says: 15% needs the VP Sales."}]
     assert ledger is not None and ledger["result"]["restricted"] is False
     assert json.loads(ledger["result"]["text"])["answer"] == "15% needs the VP Sales."
@@ -248,12 +276,8 @@ async def test_what_the_consulted_agent_read_decides_who_hears_the_askers_answer
     await work(pool, service, systems, Turn(tool_calls=(ASK_DEAL_DESK,)))
     code = ToolCall("s1", "code.search", {"query": "ledger"})
     await work(pool, service, systems, Turn(tool_calls=(code,)), Turn(text="From the ledger repo."))
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            f"SELECT {mesh.RESTRICTED_RUN} AS restricted FROM runs r WHERE r.id = %s",  # noqa: S608
-            (parent,),
-        )
-        assert await cur.fetchone() == {"restricted": True}  # the front door read nothing itself
+    # The front door read nothing itself.
+    assert await scalar(pool, select(restricted()).where(runs.c.id == parent)) is True
 
 
 async def test_a_consulted_agent_cannot_be_used_to_make_a_change(
@@ -300,10 +324,9 @@ async def test_chains_are_short_and_cannot_loop(
     onward = {"agent": "eng-oncall", "question": "who owns ledger?"}
     grandchild = await service.request(child["id"], "c4", "agents.ask", onward)
     assert isinstance(grandchild, Delegated)
-    async with pool.connection() as conn:
-        await conn.execute("UPDATE runs SET state = 'running' WHERE id = %s", (grandchild.run_id,))
-        cur = await conn.execute("SELECT * FROM runs WHERE id = %s", (grandchild.run_id,))
-        deepest = await cur.fetchone()
+    deepest_id = UUID(grandchild.run_id)
+    await execute(pool, update(runs).where(runs.c.id == deepest_id).values(state="running"))
+    deepest = await query_one(pool, select(runs).where(runs.c.id == deepest_id))
     assert deepest is not None and deepest["actor_chain"] == ["agent:deal-desk", "agent:foo"]
     assert "agents.ask" not in [t.name for t in await worker.tools_for(pool, deepest, {})]
     too_deep = await service.request(UUID(grandchild.run_id), "c5", "agents.ask", itself)
@@ -351,19 +374,29 @@ async def many_agents(pool: Pool) -> None:
         "vpn-draft": "VPN access, not published yet",
         "vpn-old": "VPN access, suspended",
     }
-    async with pool.connection() as conn:
-        for agent, description in teams.items():
-            status = {"vpn-draft": "draft", "vpn-old": "suspended"}.get(agent, "published")
-            await conn.execute(
-                "INSERT INTO agents (id, home_channel, sponsor, status, published_version) "
-                "VALUES (%s, %s, 'sam', %s, 1)",
-                (agent, f"team-{agent}", status),
-            )
-            await conn.execute(
-                "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-                "VALUES (%s, 1, %s, 'sam')",
-                (agent, Jsonb({"id": agent, "home_channel": "t", "description": description})),
-            )
+    for agent, description in teams.items():
+        status = {"vpn-draft": "draft", "vpn-old": "suspended"}.get(agent, "published")
+        await insert(
+            pool,
+            agents,
+            {
+                "id": agent,
+                "home_channel": f"team-{agent}",
+                "sponsor": "sam",
+                "status": status,
+                "published_version": 1,
+            },
+        )
+        await insert(
+            pool,
+            agent_versions,
+            {
+                "agent_id": agent,
+                "version": 1,
+                "manifest": {"id": agent, "home_channel": "t", "description": description},
+                "created_by": "sam",
+            },
+        )
 
 
 async def test_an_agent_is_shown_the_agents_that_fit_the_question_and_finds_the_rest(
@@ -395,20 +428,20 @@ async def test_an_agent_is_shown_the_agents_that_fit_the_question_and_finds_the_
     assert not {"foo", "vpn-draft", "vpn-old"} & set(listed)
 
     # Searching is an action like any other: decided, recorded, and its result kept.
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT detail->>'action' AS action, detail->>'effect' AS effect FROM audit_events "
-            "WHERE run_id = %s AND kind = 'decision' ORDER BY seq",
-            (parent,),
+    decisions = await query(
+        pool,
+        select(
+            audit_events.c.detail["action"].astext.label("action"),
+            audit_events.c.detail["effect"].astext.label("effect"),
         )
-        assert [(d["action"], d["effect"]) for d in await cur.fetchall()] == [
-            ("agents.find", "allow"),
-            ("agents.ask", "allow"),
-        ]
-        cur = await conn.execute(
-            "SELECT result FROM actions WHERE run_id = %s AND action = 'agents.find'", (parent,)
-        )
-        found = await cur.fetchone()
+        .where(audit_events.c.run_id == parent, audit_events.c.kind == "decision")
+        .order_by(audit_events.c.seq),
+    )
+    assert [(d["action"], d["effect"]) for d in decisions] == [
+        ("agents.find", "allow"),
+        ("agents.ask", "allow"),
+    ]
+    found = await query_one(pool, ledger_of(parent, "agents.find"))
     assert found is not None and found["result"]["restricted"] is False
     assert [a["agent"] for a in json.loads(found["result"]["text"])["agents"]] == ["vpn-help"]
     assert await state(pool, parent) == "waiting_agent"  # and the one it found was consulted
@@ -472,16 +505,13 @@ async def test_a_consulted_agent_may_ask_one_thing_back_instead_of_answering(
     assert "starts with QUESTION:" in prompt
     assert await state(pool, child["id"]) == "done"  # nothing is left waiting half-done
     assert await state(pool, parent) == "queued"
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT result FROM actions WHERE run_id = %s AND action = 'agents.ask'", (parent,)
-        )
-        ledger = await cur.fetchone()
-        cur = await conn.execute(
-            "SELECT detail FROM audit_events WHERE run_id = %s AND kind = 'action.executed'",
-            (parent,),
-        )
-        executed = await cur.fetchone()
+    ledger = await query_one(pool, ledger_of(parent, "agents.ask"))
+    executed = await query_one(
+        pool,
+        select(audit_events.c.detail).where(
+            audit_events.c.run_id == parent, audit_events.c.kind == "action.executed"
+        ),
+    )
     assert ledger is not None and executed is not None
     handed = json.loads(ledger["result"]["text"])
     assert handed["question"] == "Which region is the customer in?" and "answer" not in handed
@@ -499,11 +529,8 @@ async def test_a_consulted_agent_may_ask_one_thing_back_instead_of_answering(
     assert second["input"]["text"] == "15% off, customer in EMEA?"
     assert second["id"] != child["id"]
     await work(pool, service, systems, Turn(text="From deal-desk: the VP Sales."))
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT count(*) AS n FROM runs WHERE venue->>'root_run' = %s", (str(parent),)
-        )
-        assert await cur.fetchone() == {"n": 2}
+    in_request = select(func.count()).where(runs.c.venue["root_run"].astext == str(parent))
+    assert await scalar(pool, in_request) == 2
     assert await state(pool, parent) == "done"
 
 
@@ -587,9 +614,9 @@ async def test_the_index_keeps_itself_and_search_survives_without_it(
         return shown(await worker.tools_for(pool, run, {}, embedder))[0]
 
     async def indexed() -> list[dict[str, Any]]:
-        async with pool.connection() as conn:
-            cur = await conn.execute("SELECT agent_id, version, model FROM agent_index")
-            return await cur.fetchall()
+        return await query(
+            pool, select(agent_index.c.agent_id, agent_index.c.version, agent_index.c.model)
+        )
 
     # The first search embeds every live agent with the question, in one call; the next, only
     # the question.
@@ -599,14 +626,13 @@ async def test_the_index_keeps_itself_and_search_survives_without_it(
     assert await first(model) == "vpn-help" and model.calls[1] == [run["input"]["text"]]
 
     # A new version of one agent: only that one is embedded again.
-    async with pool.connection() as conn:
-        manifest = {"id": "vpn-help", "home_channel": "t", "description": "Printers and badges"}
-        await conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-            "VALUES ('vpn-help', 2, %s, 'sam')",
-            (Jsonb(manifest),),
-        )
-        await conn.execute("UPDATE agents SET published_version = 2 WHERE id = 'vpn-help'")
+    manifest = {"id": "vpn-help", "home_channel": "t", "description": "Printers and badges"}
+    await insert(
+        pool,
+        agent_versions,
+        {"agent_id": "vpn-help", "version": 2, "manifest": manifest, "created_by": "sam"},
+    )
+    await execute(pool, update(agents).where(agents.c.id == "vpn-help").values(published_version=2))
     await first(model)
     assert model.calls[2] == ["vpn-help\nPrinters and badges", run["input"]["text"]]
     assert {"agent_id": "vpn-help", "version": 2, "model": "meanings"} in await indexed()
@@ -643,9 +669,16 @@ async def test_an_agent_is_found_by_its_name_purpose_skills_and_test_questions(p
     assert mesh.found_by("eng-oncall", manifest) == (
         "Eng on-call\nWho owns what\nOpen a ticket\nwho owns billing?"
     )
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT cosine('{1,0}', '{2,0}') AS same, cosine('{1,0}', '{0,3}') AS apart, "
-            "cosine('{0,0}', '{1,1}') AS nothing"
-        )
-        assert await cur.fetchone() == {"same": 1.0, "apart": 0.0, "nothing": None}
+
+    def cosine(a: list[float], b: list[float]) -> Any:
+        return func.cosine(cast(a, ARRAY(REAL)), cast(b, ARRAY(REAL)), type_=Float)
+
+    found = await query_one(
+        pool,
+        select(
+            cosine([1, 0], [2, 0]).label("same"),
+            cosine([1, 0], [0, 3]).label("apart"),
+            cosine([0, 0], [1, 1]).label("nothing"),
+        ),
+    )
+    assert found == {"same": 1.0, "apart": 0.0, "nothing": None}

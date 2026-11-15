@@ -1,5 +1,6 @@
 """Checks: graded on what the agent did, and run without changing anything."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -8,13 +9,15 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from joserfc.jwk import ECKey
-from psycopg.types.json import Jsonb
+from records import add_grant, add_source, add_version, execute, query
+from sqlalchemy import select, update
 
 from coworkers import checks
 from coworkers.checks import Check, Seen
 from coworkers.policy import PolicyEngine
 from coworkers.store import queue
 from coworkers.store.db import Pool
+from coworkers.store.tables import agent_versions, approvals, audit_events
 from coworkers.sts import Denied, Granted, TokenIssuer, TokenService
 
 TICKET = {"project": "eng", "subject": "Checkout returns 502", "description": "since 9:00"}
@@ -89,20 +92,9 @@ async def service(pool: Pool) -> TokenService:
         "data_class": "internal",
         "read_actions": ["search", "read"],
     }
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, manifest, created_by) "
-            "VALUES ('eng-oncall', 1, %s, 'ada')",
-            (Jsonb(MANIFEST),),
-        )
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest) VALUES ('tickets', 'team-it', %s)",
-            (Jsonb(source),),
-        )
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "VALUES ('eng-oncall', 'tickets', 'ada', 'casey')"
-        )
+    await add_version(pool, MANIFEST, created_by="ada")
+    await add_source(pool, "tickets", source)
+    await add_grant(pool, "tickets", requested_by="ada", approved_by="casey")
     issuer = TokenIssuer(ECKey.generate_key("P-256", parameters={"kid": "t"}), "http://sts")
     return TokenService(pool, PolicyEngine.from_dir(Path("policies")), issuer)
 
@@ -117,10 +109,8 @@ async def started(pool: Pool, user: str = "ada") -> list[UUID]:
     ]
 
 
-async def rows(pool: Pool, sql: str, *params: Any) -> list[dict[str, Any]]:
-    async with pool.connection() as conn:
-        cur = await conn.execute(sql, params)  # type: ignore[arg-type]
-        return await cur.fetchall()
+def issued() -> Any:
+    return select(audit_events.c.detail).where(audit_events.c.kind == "token.issued")
 
 
 @pytest.mark.safety(
@@ -137,28 +127,26 @@ async def test_a_check_decides_every_write_and_makes_none(
 
     asked = await service.request(second, "c1", "tickets.create", TICKET)
     assert isinstance(asked, Denied) and "ada would be asked" in asked.reason
-    assert await rows(pool, "SELECT 1 FROM approvals") == []
-    tokens = await rows(pool, "SELECT detail FROM audit_events WHERE kind = 'token.issued'")
+    assert await query(pool, select(approvals.c.id)) == []
+    tokens = await query(pool, issued())
     assert [t["detail"]["action"] for t in tokens] == ["tickets.search"]
 
     # The team let it comment without asking: the record says so, and still nothing is sent.
-    async with pool.connection() as conn:
-        await conn.execute(
-            "UPDATE agent_versions SET manifest = manifest || %s",
-            (Jsonb({"permissions": {"tickets.comment": "allow"}}),),
-        )
+    allowed = {**MANIFEST, "permissions": {"tickets.comment": "allow"}}
+    await execute(pool, update(agent_versions).values(manifest=allowed))
     done = await service.request(second, "c2", "tickets.comment", {"issue_id": 1, "notes": "x"})
     assert isinstance(done, Denied) and "it would be done" in done.reason
-    decided = await rows(
+    decided = await query(
         pool,
-        "SELECT detail FROM audit_events WHERE kind = 'decision' AND run_id = %s ORDER BY seq",
-        second,
+        select(audit_events.c.detail)
+        .where(audit_events.c.kind == "decision", audit_events.c.run_id == second)
+        .order_by(audit_events.c.seq),
     )
     assert [(d["detail"]["action"], d["detail"]["effect"]) for d in decided] == [
         ("tickets.create", "ask"),
         ("tickets.comment", "allow"),
     ]
-    assert len(await rows(pool, "SELECT 1 FROM audit_events WHERE kind = 'token.issued'")) == 1
+    assert len(await query(pool, issued())) == 1
 
 
 @pytest.mark.safety(
@@ -170,12 +158,14 @@ async def test_a_check_decides_every_write_and_makes_none(
 async def test_a_standing_approval_does_not_apply_in_a_check(
     pool: Pool, service: TokenService
 ) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, action, requested_by, approved_by, "
-            "expires_at) VALUES ('eng-oncall', 'tickets', 'tickets.create', 'agent:eng-oncall', "
-            "'ada', now() + interval '30 days')"
-        )
+    await add_grant(
+        pool,
+        "tickets",
+        action="tickets.create",
+        requested_by="agent:eng-oncall",
+        approved_by="ada",
+        expires_at=datetime.now(UTC) + timedelta(days=30),
+    )
     _, second = await started(pool)
     await service.request(second, "c1", "tickets.create", TICKET)
     await queue.finish(pool, second, worker="w", usage={}, reply="I would ask you first.")

@@ -17,10 +17,13 @@ from typing import Any
 
 import httpx
 from cryptography.fernet import Fernet
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from coworkers.config import get_settings
 from coworkers.store import audit
-from coworkers.store.db import Pool, apply_schema, open_pool
+from coworkers.store.db import Pool, apply_schema, fetch_all, open_pool
+from coworkers.store.tables import agent_versions, agents, bot_credentials
 from coworkers.surface.mattermost import Mattermost
 
 log = logging.getLogger("coworkers.provision")
@@ -78,32 +81,52 @@ async def join_channels(admin: Mattermost, bot_user_id: str, manifest: dict[str,
 
 async def reconcile(pool: Pool, admin: Mattermost, fernet: Fernet) -> int:
     """Bring chat in line with the registry. Returns how many agents were changed."""
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT a.id, a.bot_user_id, a.published_version, v.manifest, "
-            "c.agent_id IS NOT NULL AS has_token FROM agents a "
-            "JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.published_version "
-            "LEFT JOIN bot_credentials c ON c.agent_id = a.id "
-            "WHERE a.status = 'published' AND a.provision_error IS NULL "
-            "AND (c.agent_id IS NULL OR a.provisioned_version IS DISTINCT FROM a.published_version)"
+    no_token = bot_credentials.c.agent_id.is_(None)
+    behind = (
+        select(
+            agents.c.id,
+            agents.c.bot_user_id,
+            agents.c.published_version,
+            agent_versions.c.manifest,
+            (~no_token).label("has_token"),
         )
-        pending = await cur.fetchall()
+        .join(
+            agent_versions,
+            and_(
+                agent_versions.c.agent_id == agents.c.id,
+                agent_versions.c.version == agents.c.published_version,
+            ),
+        )
+        .outerjoin(bot_credentials, bot_credentials.c.agent_id == agents.c.id)
+        .where(
+            agents.c.status == "published",
+            agents.c.provision_error.is_(None),
+            or_(
+                no_token, agents.c.provisioned_version.is_distinct_from(agents.c.published_version)
+            ),
+        )
+    )
+    async with pool.begin() as conn:
+        pending = await fetch_all(conn, behind)
     for agent in pending:
         bot_user_id = agent["bot_user_id"]
         try:
             if not agent["has_token"]:
                 bot_user_id, token = await provision_bot(admin, agent["manifest"])
-                async with pool.connection() as conn, conn.transaction():
+                credential = insert(bot_credentials).values(
+                    agent_id=agent["id"], token_enc=fernet.encrypt(token.encode())
+                )
+                credential = credential.on_conflict_do_update(
+                    index_elements=[bot_credentials.c.agent_id],
+                    set_={"token_enc": credential.excluded.token_enc, "rotated_at": func.now()},
+                )
+                async with pool.begin() as conn:
                     await conn.execute(
-                        "UPDATE agents SET bot_user_id = %s WHERE id = %s",
-                        (bot_user_id, agent["id"]),
+                        update(agents)
+                        .where(agents.c.id == agent["id"])
+                        .values(bot_user_id=bot_user_id)
                     )
-                    await conn.execute(
-                        "INSERT INTO bot_credentials (agent_id, token_enc) VALUES (%s, %s) "
-                        "ON CONFLICT (agent_id) DO UPDATE SET token_enc = EXCLUDED.token_enc, "
-                        "rotated_at = now()",
-                        (agent["id"], fernet.encrypt(token.encode())),
-                    )
+                    await conn.execute(credential)
                     await audit.append(
                         conn, "agent.bot-provisioned", agent_id=agent["id"], detail={}
                     )
@@ -113,10 +136,14 @@ async def reconcile(pool: Pool, admin: Mattermost, fernet: Fernet) -> int:
             error = (
                 "This name belongs to a person in Mattermost. Create the agent under another name."
             )
-        async with pool.connection() as conn:
+        async with pool.begin() as conn:
             await conn.execute(
-                "UPDATE agents SET provisioned_version = %s, provision_error = %s WHERE id = %s",
-                (None if error else agent["published_version"], error, agent["id"]),
+                update(agents)
+                .where(agents.c.id == agent["id"])
+                .values(
+                    provisioned_version=None if error else agent["published_version"],
+                    provision_error=error,
+                )
             )
         log.info("%s: %s", agent["id"], error or f"version {agent['published_version']} in chat")
     return len(pending)
@@ -138,7 +165,7 @@ async def main(*, once: bool = False) -> None:
         if once:
             break
         await asyncio.sleep(INTERVAL_SECONDS)
-    await pool.close()
+    await pool.dispose()
 
 
 if __name__ == "__main__":

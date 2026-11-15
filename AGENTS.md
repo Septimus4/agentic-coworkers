@@ -47,7 +47,7 @@ If a task seems to require breaking one of these, stop and say so instead of wor
 src/coworkers/
   policy/        Cedar decision engine (allow / ask / deny); a team's choices as policies
   sts/           delegation tokens, token service, HTTP client for workers
-  store/         schema.sql, run queue, audit log
+  store/         schema.sql, tables.py (the tables, for queries), run queue, audit log
   model/         Model interface, chat-completions adapter, embeddings, scripted model
   agent/         loop, action gateway, system prompt, context budget
   connectors/    MCP servers: tickets (Redmine), code (Gitea), wiki (BookStack)
@@ -178,6 +178,12 @@ with the stand-in model, then runs the connector tests and `scripts/smoke.py`.
   if it is out of date. It must never gain an operation that decides an approval.
 - **Do not name a script like a standard module.** `scripts/` is first on `sys.path` when a
   script runs; a `scripts/token.py` broke every other script.
+- **No SQL text.** Build queries with SQLAlchemy Core from `store/tables.py` and run them in
+  `async with pool.begin() as conn:` (`pool` is an `AsyncEngine`); read rows with
+  `fetch_one`/`fetch_all` from `store/db.py`. A new column goes into `schema.sql` *and*
+  `tables.py`; `tests/test_tables.py` fails until both agree. Reuse `audience.restricted(r)`
+  and `tables.live_grant()` instead of restating those conditions. Tests set up rows with the
+  helpers in `tests/records.py`.
 - **Read a secret with `settings.secret("name")`**, never the field. It fails at start when
   the secret is missing; do not add a fallback value. New secrets are `SecretStr`.
 - **Team choices are policies.** A team's per-action settings reach the engine as Cedar text

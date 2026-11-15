@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import Mapping
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -10,8 +11,9 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from joserfc.jwk import ECKey
-from psycopg.types.json import Jsonb
 from pydantic import SecretStr
+from records import add_grant, add_source, add_version, execute, insert, query, scalar
+from sqlalchemy import func, select, update
 
 from coworkers import approvals, audience, skills
 from coworkers.agent.gateway import ActionGateway, Result, is_restricted
@@ -20,6 +22,7 @@ from coworkers.config import get_settings
 from coworkers.model import ToolCall
 from coworkers.policy import PolicyEngine
 from coworkers.store import queue
+from coworkers.store import tables as t
 from coworkers.store.db import Pool
 from coworkers.sts import TokenIssuer, TokenService
 from coworkers.surface.__main__ import SLOW_DOWN, Bot, Listeners, deliver_once
@@ -109,13 +112,10 @@ class FakeMattermost:
 @pytest.fixture
 async def bot(pool: Pool, monkeypatch: pytest.MonkeyPatch) -> Bot:
     monkeypatch.setattr(get_settings(), "action_secret", SecretStr("button-key"))
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, manifest, created_by, approved_by) "
-            "VALUES ('eng-oncall', 1, %s, 'ada', 'diego')",
-            (Jsonb(MANIFEST),),
-        )
-        await conn.execute("UPDATE agents SET bot_user_id = 'bot-id' WHERE id = 'eng-oncall'")
+    await add_version(pool, MANIFEST, created_by="ada", approved_by="diego")
+    await execute(
+        pool, update(t.agents).where(t.agents.c.id == "eng-oncall").values(bot_user_id="bot-id")
+    )
     agent = {
         "id": "eng-oncall",
         "published_version": 1,
@@ -147,19 +147,21 @@ async def answered_run(
             "action": "tickets.create",
         }
         payload["arguments"] = {"subject": "Billing outage"}
-    async with pool.connection() as conn:
-        await conn.execute("UPDATE runs SET state = 'done' WHERE id = %s", (run_id,))
-        if read is not None:
-            result = {"text": read, "is_error": False, "restricted": is_restricted(read, False)}
-            await conn.execute(
-                "INSERT INTO actions (run_id, call_id, action, decision_id, result) "
-                "VALUES (%s, 'c1', 'code.owners', %s, %s)",
-                (run_id, uuid4(), Jsonb(result)),
-            )
-        await conn.execute(
-            "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, %s, %s)",
-            (run_id, kind, Jsonb(payload)),
+    await execute(pool, update(t.runs).where(t.runs.c.id == run_id).values(state="done"))
+    if read is not None:
+        result = {"text": read, "is_error": False, "restricted": is_restricted(read, False)}
+        await insert(
+            pool,
+            t.actions,
+            {
+                "run_id": run_id,
+                "call_id": "c1",
+                "action": "code.owners",
+                "decision_id": uuid4(),
+                "result": result,
+            },
         )
+    await insert(pool, t.outbox, {"run_id": run_id, "kind": kind, "payload": payload})
     return run_id
 
 
@@ -253,9 +255,8 @@ async def test_only_the_asker_can_share_and_it_is_posted_under_their_name(
     assert post["channel_id"] == "eng-all-id"
     assert "team-eng-billing" in post["message"] and "@lee.kowalski" in post["message"]
     assert buttons(post) == []
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT principal FROM audit_events WHERE kind = 'answer.shared'")
-        assert await cur.fetchone() == {"principal": "lee.kowalski"}
+    shared = select(t.audit_events.c.principal).where(t.audit_events.c.kind == "answer.shared")
+    assert await query(pool, shared) == [{"principal": "lee.kowalski"}]
 
 
 # --- Skills: a shorter way to ask, under the same rules ---
@@ -302,12 +303,16 @@ async def test_what_a_private_answer_held_stays_private_in_the_runs_that_follow(
     # The follow-up reads nothing itself, but its context came from a private answer.
     run = await queue.claim(pool, worker="w", lease_seconds=30)
     assert run is not None and run["input"]["restricted_context"] is True
-    async with pool.connection() as conn:
-        await conn.execute("UPDATE outbox SET delivered_at = now()")
-        await conn.execute(
-            "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, 'reply', %s)",
-            (run["id"], Jsonb({"text": "Opened a ticket for team-eng-billing."})),
-        )
+    await execute(pool, update(t.outbox).values(delivered_at=func.now()))
+    await insert(
+        pool,
+        t.outbox,
+        {
+            "run_id": run["id"],
+            "kind": "reply",
+            "payload": {"text": "Opened a ticket for team-eng-billing."},
+        },
+    )
     await deliver_once(pool, {"eng-oncall": bot})
     direct, notice = posted(bot)
     assert direct["channel_id"] == "dm-lee-id"
@@ -375,9 +380,7 @@ async def test_an_emoji_in_a_restricted_channel_is_refused_like_a_mention(
     assert await queue.claim(pool, worker="w", lease_seconds=30) is None
     (refusal,) = posted(bot)
     assert "restricted" in refusal["message"]
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT count(*) AS n FROM runs")
-        assert await cur.fetchone() == {"n": 0}  # nothing was stored
+    assert await stored_runs(pool) == 0  # nothing was stored
 
 
 @pytest.mark.safety(
@@ -396,11 +399,9 @@ async def test_a_mention_outside_the_listed_channels_is_turned_away_before_anyth
     (reply,) = posted(bot)
     assert "~town-square" in reply["message"]
     assert "~team-eng-sre-core, ~eng-all or a direct message" in reply["message"]
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT count(*) AS n FROM runs")
-        assert await cur.fetchone() == {"n": 0}
-        cur = await conn.execute("SELECT detail FROM audit_events WHERE kind = 'venue.refused'")
-        assert [r["detail"]["policy"] for r in await cur.fetchall()] == ["agent.channels"]
+    assert await stored_runs(pool) == 0
+    refused = select(t.audit_events.c.detail).where(t.audit_events.c.kind == "venue.refused")
+    assert [r["detail"]["policy"] for r in await query(pool, refused)] == ["agent.channels"]
 
     # Its own team channel and a direct message are served.
     for i, (channel_type, name) in enumerate([("O", "team-eng-sre-core"), ("D", "")]):
@@ -433,14 +434,8 @@ async def test_the_gateway_records_whether_a_result_is_restricted(pool: Pool) ->
         "data_class": "internal",
         "read_actions": ["owners"],
     }
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest) VALUES ('code', 't', %s)", (Jsonb(manifest),)
-        )
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "VALUES ('eng-oncall', 'code', 'ada', 'sam')"
-        )
+    await add_source(pool, "code", manifest, owner="t")
+    await add_grant(pool, "code", requested_by="ada", approved_by="sam")
     with_policy = PolicyEngine.from_dir(Path("policies"))
     issuer = TokenIssuer(ECKey.generate_key("P-256", parameters={"kid": "t"}), "http://sts")
 
@@ -512,8 +507,7 @@ async def test_a_message_that_cannot_be_posted_is_tried_again_not_dropped(
     assert await deliver_once(pool, {"someone-else": bot}) == 0  # and is nobody else's to post
 
     bot.deliver = working  # type: ignore[method-assign]
-    async with pool.connection() as conn:
-        await conn.execute("UPDATE outbox SET retry_at = now() - interval '1 second'")
+    await execute(pool, update(t.outbox).values(retry_at=func.now() - timedelta(seconds=1)))
     assert await deliver_once(pool, {"eng-oncall": bot}) == 1
     assert len(posted(bot)) == 1
     assert await deliver_once(pool, {"eng-oncall": bot}) == 0
@@ -537,9 +531,7 @@ async def test_a_flood_from_one_person_in_chat_is_turned_away_at_the_door(
     await mention("p1")
     await mention("p2")
     assert [p["message"] for p in posted(bot)] == [SLOW_DOWN]
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT count(*) AS n FROM runs WHERE principal = 'lee.kowalski'")
-        assert await cur.fetchone() == {"n": 1}  # the second message started nothing
+    assert await stored_runs(pool, "lee.kowalski") == 1  # the second message started nothing
 
 
 async def test_two_replicas_of_the_surface_never_listen_for_the_same_bot(pool: Pool) -> None:
@@ -561,3 +553,10 @@ async def test_two_replicas_of_the_surface_never_listen_for_the_same_bot(pool: P
     assert await second.holding()
     assert second._conn is not None
     await second._conn.close()
+
+
+async def stored_runs(pool: Pool, principal: str | None = None) -> int:
+    counted = select(func.count()).select_from(t.runs)
+    if principal is not None:
+        counted = counted.where(t.runs.c.principal == principal)
+    return await scalar(pool, counted)

@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     v1.app.state.pool = pool
     v1.app.state.tokens = v1.AccessTokens.from_settings(settings)
     yield
-    await pool.close()
+    await pool.dispose()
 
 
 telemetry.setup("api")

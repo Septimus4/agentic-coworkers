@@ -9,17 +9,21 @@ A run waiting for a human is ``waiting_approval`` and holds no worker.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from psycopg import AsyncConnection
-from psycopg.rows import DictRow
-from psycopg.types.json import Jsonb
+from sqlalchemy import and_, case, exists, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 
-from coworkers.store.db import Pool
+from coworkers.store.db import Conn, Pool, Row, changed, fetch_all, fetch_one
+from coworkers.store.tables import outbox, run_steps, runs
 
 MAX_ATTEMPTS = 3
+
+
+def _lease(seconds: int) -> Any:
+    return func.now() + timedelta(seconds=seconds)
 
 
 async def enqueue(
@@ -40,35 +44,30 @@ async def enqueue(
     ``answered`` records a request the surface handled itself (a menu of skills): it is stored
     as a finished run, so buttons can refer to it, and no worker picks it up.
     """
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            """
-            INSERT INTO runs (agent_id, agent_version, event_key, principal, actor_chain,
-                              venue, input, trace_context, state, finished_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (event_key) DO NOTHING
-            RETURNING id
-            """,
-            (
-                agent_id,
-                agent_version,
-                event_key,
-                principal,
-                list(actor_chain),
-                Jsonb(dict(venue)),
-                Jsonb(dict(input)),
-                Jsonb(dict(trace_context or {})),
-                "done" if answered else "queued",
-                datetime.now(UTC) if answered else None,
-            ),
+    stmt = (
+        insert(runs)
+        .values(
+            agent_id=agent_id,
+            agent_version=agent_version,
+            event_key=event_key,
+            principal=principal,
+            actor_chain=list(actor_chain),
+            venue=dict(venue),
+            input=dict(input),
+            trace_context=dict(trace_context or {}),
+            state="done" if answered else "queued",
+            finished_at=datetime.now(UTC) if answered else None,
         )
-        row = await cur.fetchone()
-        return row["id"] if row else None
+        .on_conflict_do_nothing(index_elements=[runs.c.event_key])
+        .returning(runs.c.id)
+    )
+    async with pool.begin() as conn:
+        return await conn.scalar(stmt)
 
 
 async def claim(
     pool: Pool, *, worker: str, lease_seconds: int, per_agent: int = 1_000_000
-) -> DictRow | None:
+) -> Row | None:
     """Take the oldest run that is queued, or running with an expired lease.
 
     Runs of an agent that already has ``per_agent`` in progress are passed over, so one busy
@@ -76,37 +75,54 @@ async def claim(
 
     ``attempts`` counts claims. A run past ``MAX_ATTEMPTS`` keeps killing its worker; the
     caller ends it with an apology instead of running it again."""
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            """
-            UPDATE runs SET state = 'running', locked_by = %s, attempts = attempts + 1,
-                            started_at = COALESCE(started_at, now()),
-                            locked_until = now() + make_interval(secs => %s)
-            WHERE id = (
-                SELECT r.id FROM runs r
-                WHERE (r.state = 'queued' OR (r.state = 'running' AND r.locked_until < now()))
-                  AND (SELECT count(*) FROM runs busy WHERE busy.agent_id = r.agent_id
-                       AND busy.state = 'running' AND busy.locked_until >= now()) < %s
-                ORDER BY r.created_at
-                FOR UPDATE SKIP LOCKED
-                LIMIT 1
-            )
-            RETURNING *
-            """,
-            (worker, lease_seconds, per_agent),
+    r = runs.alias("r")
+    busy = runs.alias("busy")
+    in_progress = (
+        select(func.count())
+        .select_from(busy)
+        .where(
+            busy.c.agent_id == r.c.agent_id,
+            busy.c.state == "running",
+            busy.c.locked_until >= func.now(),
         )
-        return await cur.fetchone()
+        .scalar_subquery()
+    )
+    oldest = (
+        select(r.c.id)
+        .where(
+            or_(r.c.state == "queued", and_(r.c.state == "running", r.c.locked_until < func.now())),
+            in_progress < per_agent,
+        )
+        .order_by(r.c.created_at)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+        .scalar_subquery()
+    )
+    stmt = (
+        update(runs)
+        .where(runs.c.id == oldest)
+        .values(
+            state="running",
+            locked_by=worker,
+            attempts=runs.c.attempts + 1,
+            started_at=func.coalesce(runs.c.started_at, func.now()),
+            locked_until=_lease(lease_seconds),
+        )
+        .returning(*runs.c)
+    )
+    async with pool.begin() as conn:
+        return await fetch_one(conn, stmt)
 
 
 async def heartbeat(pool: Pool, run_id: UUID, *, worker: str, lease_seconds: int) -> bool:
     """Extend the lease. False means the run was lost to another worker: stop working on it."""
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "UPDATE runs SET locked_until = now() + make_interval(secs => %s) "
-            "WHERE id = %s AND locked_by = %s AND state = 'running'",
-            (lease_seconds, run_id, worker),
-        )
-        return cur.rowcount == 1
+    stmt = (
+        update(runs)
+        .where(runs.c.id == run_id, runs.c.locked_by == worker, runs.c.state == "running")
+        .values(locked_until=_lease(lease_seconds))
+    )
+    async with pool.begin() as conn:
+        return await changed(conn, stmt) == 1
 
 
 async def finish(
@@ -122,18 +138,24 @@ async def finish(
 
     False if this worker no longer holds the run (its lease ran out and another took over):
     nothing is written then, so a person never gets two answers."""
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute(
-            "UPDATE runs SET state = %s, error = %s, usage = %s, finished_at = now(), "
-            "locked_by = NULL, locked_until = NULL WHERE id = %s AND locked_by = %s",
-            ("failed" if error else "done", error, Jsonb(dict(usage)), run_id, worker),
+    end = (
+        update(runs)
+        .where(runs.c.id == run_id, runs.c.locked_by == worker)
+        .values(
+            state="failed" if error else "done",
+            error=error,
+            usage=dict(usage),
+            finished_at=func.now(),
+            locked_by=None,
+            locked_until=None,
         )
-        if cur.rowcount != 1:
+    )
+    async with pool.begin() as conn:
+        if await changed(conn, end) != 1:
             return False
         if reply is not None:
             await conn.execute(
-                "INSERT INTO outbox (run_id, kind, payload) VALUES (%s, 'reply', %s)",
-                (run_id, Jsonb({"text": reply})),
+                outbox.insert().values(run_id=run_id, kind="reply", payload={"text": reply})
             )
         return True
 
@@ -141,35 +163,43 @@ async def finish(
 async def suspend(pool: Pool, run_id: UUID, *, worker: str, on_agent: bool = False) -> None:
     """Park the run until a human decides, or (``on_agent``) until the agents it consulted
     have answered. The worker is free immediately."""
-    async with pool.connection() as conn, conn.transaction():
+    mine = and_(runs.c.id == run_id, runs.c.locked_by == worker)
+    async with pool.begin() as conn:
         if not on_agent:
             await conn.execute(
-                "UPDATE runs SET state = 'waiting_approval', locked_by = NULL, "
-                "locked_until = NULL WHERE id = %s AND locked_by = %s",
-                (run_id, worker),
+                update(runs)
+                .where(mine)
+                .values(state="waiting_approval", locked_by=None, locked_until=None)
             )
             return
         # A consulted agent may finish at this very moment. Both sides lock this row first,
         # so either we see its answer here and go straight back on the queue, or it sees us
         # waiting and puts us back.
-        await conn.execute("SELECT 1 FROM runs WHERE id = %s FOR UPDATE", (run_id,))
+        await conn.execute(select(runs.c.id).where(runs.c.id == run_id).with_for_update())
+        child = runs.alias("c")
+        consulting = exists().where(
+            child.c.venue["parent_run"].astext == str(run_id),
+            child.c.state.not_in(("done", "failed")),
+        )
         await conn.execute(
-            "UPDATE runs SET state = CASE WHEN EXISTS (SELECT 1 FROM runs c "
-            "WHERE c.venue->>'parent_run' = %s AND c.state NOT IN ('done', 'failed')) "
-            "THEN 'waiting_agent' ELSE 'queued' END, locked_by = NULL, locked_until = NULL "
-            "WHERE id = %s AND locked_by = %s",
-            (str(run_id), run_id, worker),
+            update(runs)
+            .where(mine)
+            .values(
+                state=case((consulting, "waiting_agent"), else_="queued"),
+                locked_by=None,
+                locked_until=None,
+            )
         )
 
 
-async def resume(conn: AsyncConnection[DictRow], run_id: UUID) -> bool:
+async def resume(conn: Conn, run_id: UUID) -> bool:
     """Put a parked run back on the queue, in the transaction that records the decision."""
-    cur = await conn.execute(
-        "UPDATE runs SET state = 'queued', attempts = 0 "
-        "WHERE id = %s AND state = 'waiting_approval'",
-        (run_id,),
+    stmt = (
+        update(runs)
+        .where(runs.c.id == run_id, runs.c.state == "waiting_approval")
+        .values(state="queued", attempts=0)
     )
-    return cur.rowcount == 1
+    return await changed(conn, stmt) == 1
 
 
 async def save_steps(pool: Pool, run_id: UUID, messages: Sequence[Mapping[str, Any]]) -> None:
@@ -177,35 +207,36 @@ async def save_steps(pool: Pool, run_id: UUID, messages: Sequence[Mapping[str, A
 
     A conversation only grows, and this is called after every turn, so only the messages
     that are not stored yet are written."""
-    async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute("SELECT count(*) AS n FROM run_steps WHERE run_id = %s", (run_id,))
-        row = await cur.fetchone()
-        stored = row["n"] if row else 0
-        async with conn.cursor() as cur:
-            await cur.executemany(
-                "INSERT INTO run_steps (run_id, seq, message) VALUES (%s, %s, %s) "
-                "ON CONFLICT (run_id, seq) DO NOTHING",
-                [(run_id, i, Jsonb(dict(m))) for i, m in enumerate(messages) if i >= stored],
-            )
+    async with pool.begin() as conn:
+        stored = await conn.scalar(
+            select(func.count()).select_from(run_steps).where(run_steps.c.run_id == run_id)
+        )
+        new = [
+            {"run_id": run_id, "seq": i, "message": dict(m)}
+            for i, m in enumerate(messages)
+            if i >= (stored or 0)
+        ]
+        if new:
+            await conn.execute(insert(run_steps).on_conflict_do_nothing(), new)
 
 
 async def started_recently(pool: Pool, principal: str, *, seconds: int = 60) -> int:
     """How many runs this person started in the last ``seconds`` (not counting the runs of
     agents consulted on their behalf). Surfaces use it to turn a flood away at the door."""
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT count(*) AS n FROM runs WHERE principal = %s "
-            "AND created_at > now() - make_interval(secs => %s) "
-            "AND venue->>'surface' IS DISTINCT FROM 'agent'",
-            (principal, seconds),
+    stmt = (
+        select(func.count())
+        .select_from(runs)
+        .where(
+            runs.c.principal == principal,
+            runs.c.created_at > func.now() - timedelta(seconds=seconds),
+            runs.c.venue["surface"].astext.is_distinct_from("agent"),
         )
-        row = await cur.fetchone()
-        return row["n"] if row else 0
+    )
+    async with pool.begin() as conn:
+        return await conn.scalar(stmt) or 0
 
 
 async def load_steps(pool: Pool, run_id: UUID) -> list[dict[str, Any]]:
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT message FROM run_steps WHERE run_id = %s ORDER BY seq", (run_id,)
-        )
-        return [row["message"] for row in await cur.fetchall()]
+    stmt = select(run_steps.c.message).where(run_steps.c.run_id == run_id).order_by(run_steps.c.seq)
+    async with pool.begin() as conn:
+        return [row["message"] for row in await fetch_all(conn, stmt)]

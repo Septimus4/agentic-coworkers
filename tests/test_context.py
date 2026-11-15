@@ -10,16 +10,18 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from joserfc.jwk import ECKey
-from psycopg.types.json import Jsonb
+from records import add_grant, add_source, scalar
+from sqlalchemy import func, select
 
 from coworkers.agent import context
 from coworkers.agent.gateway import ActionGateway
 from coworkers.agent.loop import run_loop
-from coworkers.audience import RESTRICTED_RUN
+from coworkers.audience import restricted
 from coworkers.model import Message, ScriptedModel, ToolCall, Turn, Usage
 from coworkers.policy import PolicyEngine
 from coworkers.store import queue
 from coworkers.store.db import Pool
+from coworkers.store.tables import actions, runs
 from coworkers.sts import TokenIssuer, TokenService
 
 PAGE = {
@@ -190,15 +192,8 @@ async def gateway(pool: Pool) -> ActionGateway:
         "data_class": "internal",
         "read_actions": ["search", "read"],
     }
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO sources (id, owner, manifest) VALUES ('wiki', 'team-it', %s)",
-            (Jsonb(source),),
-        )
-        await conn.execute(
-            "INSERT INTO grants (agent_id, source_id, requested_by, approved_by) "
-            "VALUES ('eng-oncall', 'wiki', 'lee.kowalski', 'sam.owner')"
-        )
+    await add_source(pool, "wiki", source)
+    await add_grant(pool, "wiki")
 
     async def wiki(
         url: str, token: str, tool: str, arguments: Mapping[str, Any]
@@ -252,18 +247,11 @@ async def test_a_long_run_stays_within_the_budget_and_stays_restricted(
     assert max(context.tokens(seen) for seen in model.seen) <= budget + one_page
     assert "cleared='yes'" not in model.seen[-1][-1].content  # the latest page is whole
 
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            f"SELECT {RESTRICTED_RUN} AS restricted FROM runs r WHERE r.id = %s",  # noqa: S608
-            (run_id,),
-        )
-        assert await cur.fetchone() == {"restricted": True}
-        cur = await conn.execute(
-            "SELECT count(*) AS n FROM actions WHERE run_id = %s AND length(result->>'text') > "
-            "5000",
-            (run_id,),
-        )
-        assert await cur.fetchone() == {"n": 9}  # the record keeps every page in full
+    assert await scalar(pool, select(restricted()).where(runs.c.id == run_id)) is True
+    in_full = select(func.count()).where(
+        actions.c.run_id == run_id, func.length(actions.c.result["text"].astext) > 5000
+    )
+    assert await scalar(pool, in_full) == 9  # the record keeps every page in full
 
 
 async def test_without_a_budget_nothing_is_cleared(pool: Pool, gateway: ActionGateway) -> None:

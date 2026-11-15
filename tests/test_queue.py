@@ -3,8 +3,11 @@
 import asyncio
 from uuid import UUID
 
+from sqlalchemy import select, update
+
 from coworkers.store import queue
-from coworkers.store.db import Pool
+from coworkers.store.db import Pool, fetch_all
+from coworkers.store.tables import agents, outbox, runs
 
 
 async def enqueue(pool: Pool, key: str) -> UUID | None:
@@ -54,8 +57,8 @@ async def test_a_worker_that_lost_its_run_cannot_answer_for_it(pool: Pool) -> No
 
     assert not await queue.finish(pool, run_id, worker="slow", usage={}, reply="late answer")
     assert await queue.finish(pool, run_id, worker="next", usage={}, reply="the answer")
-    async with pool.connection() as conn:
-        rows = await (await conn.execute("SELECT payload->>'text' AS text FROM outbox")).fetchall()
+    async with pool.connect() as conn:
+        rows = await fetch_all(conn, select(outbox.c.payload["text"].astext.label("text")))
     assert rows == [{"text": "the answer"}]
 
 
@@ -67,7 +70,7 @@ async def test_suspended_run_holds_no_worker_and_resumes_with_its_conversation(p
     await queue.suspend(pool, run_id, worker="w1")
 
     assert await queue.claim(pool, worker="w2", lease_seconds=30) is None
-    async with pool.connection() as conn:
+    async with pool.begin() as conn:
         assert await queue.resume(conn, run_id)
         assert not await queue.resume(conn, run_id)
 
@@ -92,10 +95,11 @@ async def test_one_agents_backlog_does_not_take_every_worker(pool: Pool) -> None
             input={"text": "x"},
         )
 
-    async with pool.connection() as conn:
+    async with pool.begin() as conn:
         await conn.execute(
-            "INSERT INTO agents (id, home_channel, sponsor, status) "
-            "VALUES ('deal-desk', 'team-deal-desk', 'ada', 'published')"
+            agents.insert().values(
+                id="deal-desk", home_channel="team-deal-desk", sponsor="ada", status="published"
+            )
         )
     for i in range(5):
         await enqueue_for("eng-oncall", f"busy-{i}")
@@ -106,11 +110,14 @@ async def test_one_agents_backlog_does_not_take_every_worker(pool: Pool) -> None
         return run["agent_id"] if run else None
 
     assert [await claim() for _ in range(4)] == ["eng-oncall", "eng-oncall", "deal-desk", None]
-    async with pool.connection() as conn:
-        await conn.execute(
-            "UPDATE runs SET state = 'done' WHERE id = (SELECT id FROM runs WHERE "
-            "agent_id = 'eng-oncall' AND state = 'running' LIMIT 1)"
-        )
+    one_running = (
+        select(runs.c.id)
+        .where(runs.c.agent_id == "eng-oncall", runs.c.state == "running")
+        .limit(1)
+        .scalar_subquery()
+    )
+    async with pool.begin() as conn:
+        await conn.execute(update(runs).where(runs.c.id == one_running).values(state="done"))
     assert await claim() == "eng-oncall"  # a slot came free
 
 

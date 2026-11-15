@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Annotated, Any, Literal, LiteralString
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 import httpx
@@ -21,11 +21,13 @@ from joserfc import jwt
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
 from pydantic import BaseModel, Field
+from sqlalchemy import ColumnElement, select
 
 from coworkers import telemetry
 from coworkers.config import Settings, get_settings
 from coworkers.store import queue
-from coworkers.store.db import Pool
+from coworkers.store import tables as t
+from coworkers.store.db import Pool, fetch_all, fetch_one
 
 KEYS_TTL_SECONDS = 300
 ALGORITHMS = ["RS256", "ES256"]
@@ -181,21 +183,24 @@ def _pool(request: Request) -> Pool:
     description="Every live agent at Foo. Each answers as the person who asks it.",
 )
 async def agents(request: Request, user: Caller) -> list[Agent]:
-    async with _pool(request).connection() as conn:
-        cur = await conn.execute(
-            "SELECT a.id, a.home_channel, v.manifest FROM agents a JOIN agent_versions v "
-            "ON v.agent_id = a.id AND v.version = a.published_version "
-            "WHERE a.status = 'published' ORDER BY a.id"
+    a, v = t.agents, t.agent_versions
+    live = (
+        select(a.c.id, a.c.home_channel, v.c.manifest)
+        .join(v, (v.c.agent_id == a.c.id) & (v.c.version == a.c.published_version))
+        .where(a.c.status == "published")
+        .order_by(a.c.id)
+    )
+    async with _pool(request).begin() as conn:
+        rows = await fetch_all(conn, live)
+    return [
+        Agent(
+            id=row["id"],
+            name=row["manifest"].get("display_name") or row["id"],
+            description=row["manifest"].get("description") or "",
+            team=row["home_channel"],
         )
-        return [
-            Agent(
-                id=row["id"],
-                name=row["manifest"].get("display_name") or row["id"],
-                description=row["manifest"].get("description") or "",
-                team=row["home_channel"],
-            )
-            for row in await cur.fetchall()
-        ]
+        for row in rows
+    ]
 
 
 @app.post(
@@ -220,12 +225,11 @@ async def ask(
 ) -> Run:
     """Starts a run and returns at once. Poll the run until its status is `done` or `failed`."""
     pool = _pool(request)
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT published_version FROM agents WHERE id = %s AND status = 'published'",
-            (agent_id,),
-        )
-        agent = await cur.fetchone()
+    live = select(t.agents.c.published_version).where(
+        t.agents.c.id == agent_id, t.agents.c.status == "published"
+    )
+    async with pool.begin() as conn:
+        agent = await fetch_one(conn, live)
     if agent is None:
         raise HTTPException(404, "No such agent, or it is not live.")
     if await queue.started_recently(pool, user) >= get_settings().runs_per_person_per_minute:
@@ -244,7 +248,7 @@ async def ask(
             input={"text": body.question.strip()},
             trace_context=telemetry.carrier(),
         )
-        run = await _load(pool, "event_key = %s", event_key)
+        run = await _load(pool, t.runs.c.event_key == event_key)
         span.set_attribute("coworkers.run.id", str(run.id))
     return run
 
@@ -256,27 +260,35 @@ async def ask(
     responses={404: {"description": "No such run, or it is someone else's."}},
 )
 async def run(request: Request, user: Caller, run_id: UUID) -> Run:
-    return await _load(_pool(request), "id = %s AND principal = %s", run_id, user)
+    return await _load(_pool(request), (t.runs.c.id == run_id) & (t.runs.c.principal == user))
 
 
-async def _load(pool: Pool, where: LiteralString, *params: Any) -> Run:
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT r.id, r.agent_id, r.state, r.created_at, r.finished_at, "  # noqa: S608
-            "(SELECT o.payload->>'text' FROM outbox o WHERE o.run_id = r.id AND o.kind = 'reply' "
-            " ORDER BY o.id DESC LIMIT 1) AS answer "
-            f"FROM runs r WHERE {where}",
-            params,
-        )
-        row = await cur.fetchone()
+async def _load(pool: Pool, where: ColumnElement[bool]) -> Run:
+    answer = (
+        select(t.outbox.c.payload["text"].astext)
+        .where(t.outbox.c.run_id == t.runs.c.id, t.outbox.c.kind == "reply")
+        .order_by(t.outbox.c.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    found = select(
+        t.runs.c.id,
+        t.runs.c.agent_id,
+        t.runs.c.state,
+        t.runs.c.created_at,
+        t.runs.c.finished_at,
+        answer.label("answer"),
+    ).where(where)
+    async with pool.begin() as conn:
+        row = await fetch_one(conn, found)
         if row is None:
             raise HTTPException(404, "No such run, or it is someone else's.")
-        cur = await conn.execute(
-            "SELECT id, action, arguments FROM approvals WHERE run_id = %s AND decision IS NULL "
-            "ORDER BY created_at",
-            (row["id"],),
+        waiting = await fetch_all(
+            conn,
+            select(t.approvals.c.id, t.approvals.c.action, t.approvals.c.arguments)
+            .where(t.approvals.c.run_id == row["id"], t.approvals.c.decision.is_(None))
+            .order_by(t.approvals.c.created_at),
         )
-        waiting = await cur.fetchall()
     console = get_settings().console_url
     return Run(
         id=row["id"],
