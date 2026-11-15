@@ -748,7 +748,7 @@ See [decision 0014](decisions/0014-team-choices-as-policies-under-platform-ceili
 | Workers | Stateless; add replicas. Capacity is replicas × `WORKER_CONCURRENCY` | Measured linear to 16 slots |
 | API, connectors | Stateless; add replicas behind a load balancer | |
 | Surface | Replicas share the bots: one listener per bot, held by a Postgres session lock and taken over within seconds if its replica dies. Every replica delivers from the outbox | Bots are not rebalanced between replicas |
-| Postgres | One instance: queue, registry, audit | About 59 runs per second measured; the audit chain serialises decisions |
+| Postgres | One instance: queue, registry, audit. Up to 300 connections, about 25 workers | Measured with a year of history (15 million runs); the audit chain serialises decisions |
 
 Hundreds of teams share the workers, so capacity is rationed at two points:
 

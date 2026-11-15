@@ -126,6 +126,10 @@ issues new ones. There is no overlap period for the old key; see the production 
   `workers × WORKER_CONCURRENCY` runs at a time; a run takes as long as its model calls.
   [BENCHMARK.md](BENCHMARK.md) measured 0.32 runs per second per slot at 3 s of model time,
   linear up to 16 slots, and about 59 runs per second on one Postgres with model time removed.
+- **Database connections** are the first limit: each worker process keeps up to ten. The
+  platform database allows 300, about 25 workers; at Postgres' default of 100 the ninth
+  worker of 8 fails with "too many clients". Beyond 25 workers, put PgBouncer in transaction
+  mode in front of Postgres rather than raising the limit further.
 
   ```sh
   scripts/compose.sh up -d --scale worker=4 worker

@@ -38,6 +38,10 @@ services:
   platform-db:
     image: postgres:16-alpine
     restart: unless-stopped
+    # Each worker process keeps up to ten connections. At the default of 100, about 8 workers
+    # of 8 runs each use them all and the next one fails (docs/BENCHMARK.md); 300 leaves room
+    # for 25. Beyond that, a pooler in front of Postgres, not a higher number.
+    command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: coworkers
       POSTGRES_PASSWORD: ${PLATFORM_DB_PASSWORD:-coworkers}
