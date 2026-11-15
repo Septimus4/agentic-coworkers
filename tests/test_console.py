@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from joserfc.jwk import ECKey
-from records import add_grant, add_source, add_version, execute, query_one, scalar
+from records import add_grant, add_source, add_version, execute, insert, query_one, scalar
 from sqlalchemy import func, select, update
 
 from coworkers.api.app import app
@@ -340,6 +340,49 @@ async def test_what_was_said_is_shown_only_to_the_person_who_asked(call: Call, p
     assert (await call(CASEY, "GET", f"/runs/{run_id}")).status_code == 404  # unrelated
     assert str(run_id) not in (await call(CASEY, "GET", "/runs")).text
     assert str(run_id) in (await call(ADA, "GET", "/runs")).text
+
+
+async def test_the_run_list_shows_own_runs_and_the_teams_agents_runs_only(
+    call: Call, pool: Pool
+) -> None:
+    """The list is built from separate parts (own runs, each team agent's): together they
+    must show exactly what the rule allows, filters included."""
+    await insert(
+        pool,
+        t.agents,
+        {"id": "it-desk", "home_channel": IT, "sponsor": "casey", "status": "published"},
+    )
+    await add_version(pool, {"id": "it-desk", "home_channel": IT}, agent_id="it-desk")
+
+    async def asked(agent: str, principal: str) -> UUID:
+        run_id = await queue.enqueue(
+            pool,
+            agent_id=agent,
+            agent_version=1,
+            event_key=uuid4().hex,
+            principal=principal,
+            venue={"surface": "mattermost"},
+            input={"text": "x"},
+        )
+        assert run_id is not None
+        return run_id
+
+    lees = await asked("eng-oncall", "lee.kowalski")  # Lee, on another team, asks SRE's agent
+    itd = await asked("it-desk", "sam")  # someone asks IT's agent
+    adas = await asked("it-desk", "ada")  # Ada (SRE) asks IT's agent
+
+    async def listed(viewer: User, query: str = "") -> set[UUID]:
+        page = (await call(viewer, "GET", f"/runs{query}")).text
+        return {run for run in (lees, itd, adas) if str(run) in page}
+
+    assert await listed(LEE) == {lees}
+    assert await listed(ADA) == {lees, adas}  # her team's agent, and her own question
+    assert await listed(CASEY) == {itd, adas}
+    assert await listed(BOTH) == await listed(ADMIN) == await listed(AUDITOR) == {lees, itd, adas}
+    assert await listed(ADA, "?mine=true") == {adas}
+    assert await listed(BOTH, "?agent=it-desk") == {itd, adas}
+    await execute(pool, update(t.runs).where(t.runs.c.id == itd).values(state="failed"))
+    assert await listed(CASEY, "?state=failed") == {itd}
 
 
 async def test_only_the_named_approver_decides_an_action_in_the_console_too(

@@ -17,7 +17,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import Executable, and_, func, or_, select, true
+from sqlalchemy import Executable, and_, func, or_, select, true, union
 
 from coworkers import checks, telemetry
 from coworkers.config import get_settings
@@ -406,39 +406,69 @@ async def sources(request: Request, user: Viewer) -> Response:
 # --- Runs -------------------------------------------------------------------------------------
 
 
+def runs_listed(
+    user: User,
+    team_agents: list[str],
+    *,
+    agent: str = "",
+    state: str = "",
+    mine: bool = False,
+) -> Any:
+    """The newest 100 runs this person may see: their own and those of ``team_agents``, the
+    agents of their teams (everyone's for an admin or auditor).
+
+    Each part is read newest first through its own index and stops at 100, so the page costs
+    the same with a year of history as with none. Asked as one condition ("mine or my teams'")
+    Postgres walks all runs newest first and keeps the few that match, which for a person
+    whose teams' agents are rarely used is the whole table: seconds at 15 million runs
+    (docs/BENCHMARK.md). The agents are named rather than joined for the same reason: the
+    planner then knows how many runs each one has.
+    """
+    r, a = t.runs, t.agents
+    columns = (
+        r.c.id,
+        r.c.agent_id,
+        r.c.principal,
+        r.c.state,
+        r.c.created_at,
+        r.c.finished_at,
+        r.c.usage,
+        r.c.venue,
+        r.c.error,
+        a.c.home_channel,
+    )
+    chosen = [r.c.agent_id == agent] if agent else []
+    chosen += [r.c.state == state] if state else []
+
+    def newest(*where: Any) -> Any:
+        return (
+            select(*columns)
+            .join(a, a.c.id == r.c.agent_id)
+            .where(*where, *chosen)
+            .order_by(r.c.created_at.desc())
+            .limit(100)
+        )
+
+    own = newest(r.c.principal == user.username)
+    if user.is_admin or user.is_auditor or mine:
+        return own if mine else newest()
+    parts = [own, *(newest(r.c.agent_id == team_agent) for team_agent in team_agents)]
+    both = union(*parts).subquery("visible")
+    return select(both).order_by(both.c.created_at.desc()).limit(100)
+
+
 @router.get("/runs")
 async def runs(
     request: Request, user: Viewer, agent: str = "", state: str = "", mine: bool = False
 ) -> Response:
-    r, a = t.runs, t.agents
-    listed = (
-        select(
-            r.c.id,
-            r.c.agent_id,
-            r.c.principal,
-            r.c.state,
-            r.c.created_at,
-            r.c.finished_at,
-            r.c.usage,
-            r.c.venue,
-            r.c.error,
-            a.c.home_channel,
-        )
-        .join(a, a.c.id == r.c.agent_id)
-        .order_by(r.c.created_at.desc())
-        .limit(100)
+    pool = pool_of(request)
+    team_agents = await fetch(
+        pool, select(t.agents.c.id).where(t.agents.c.home_channel.in_(list(user.teams)))
     )
-    if not (user.is_admin or user.is_auditor):
-        listed = listed.where(
-            or_(r.c.principal == user.username, a.c.home_channel.in_(list(user.teams)))
-        )
-    if agent:
-        listed = listed.where(r.c.agent_id == agent)
-    if state:
-        listed = listed.where(r.c.state == state)
-    if mine:
-        listed = listed.where(r.c.principal == user.username)
-    rows = await fetch(pool_of(request), listed)
+    listed = runs_listed(
+        user, [row["id"] for row in team_agents], agent=agent, state=state, mine=mine
+    )
+    rows = await fetch(pool, listed)
     return await page(request, user, "runs.html", runs=rows, agent=agent, state=state, mine=mine)
 
 

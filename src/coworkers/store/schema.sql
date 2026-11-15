@@ -189,6 +189,14 @@ CREATE INDEX IF NOT EXISTS audit_by_run ON audit_events (run_id);
 CREATE INDEX IF NOT EXISTS outbox_by_run ON outbox (run_id);
 CREATE INDEX IF NOT EXISTS approvals_waiting ON approvals (approver) WHERE decision IS NULL;
 
+-- Found missing with a year of history (15 million runs, docs/BENCHMARK.md): without them
+-- each of these queries reads the whole table. Consultations in one request, counted on every
+-- agents.ask; the check runs of a version, on every agent page; the newest runs, for the
+-- console's run list.
+CREATE INDEX IF NOT EXISTS runs_root ON runs ((venue->>'root_run'));
+CREATE INDEX IF NOT EXISTS runs_checks ON runs (agent_id, agent_version) WHERE venue ? 'check';
+CREATE INDEX IF NOT EXISTS runs_recent ON runs (created_at DESC);
+
 -- The directory's search index: one vector per live agent, so that agents can be found by
 -- meaning. Derived from the published version by whichever worker searches first, and safe
 -- to empty: it is rebuilt on the next search. Plain arrays and an exact comparison: at
