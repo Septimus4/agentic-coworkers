@@ -189,6 +189,7 @@ The risks I know about and haven't fixed are in
 - **Answer quality isn't measured properly.** This is the biggest gap. More on it below.
 - **Checks don't judge answers.** They show what an agent did, not whether its answer was
   right.
+- **The per-agent cap leaves workers idle** (being fixed separately).
 - **The console is the biggest part of the code**, and the least interesting part of the
   problem. I'd build less of it and put that time into evaluation.
 - **Surface replicas don't share bots.** The first replica to start holds all of them.

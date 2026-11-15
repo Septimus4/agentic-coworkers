@@ -3,7 +3,7 @@
 How to run the platform: its processes, settings and secrets, how to scale it, what to watch,
 and what to do when something is wrong. This describes the Compose deployment in this
 repository, which is a development setup. What a production deployment needs on top is listed
-at the end and in [DESIGN.md](DESIGN.md#what-i-would-do-differently-in-production).
+at the end and in the [notes for reviewers](../REVIEWER_NOTES.md#what-i-would-change-for-production).
 
 ## Processes
 

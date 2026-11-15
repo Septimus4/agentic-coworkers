@@ -13,9 +13,9 @@ acts only within limits set by policy.
 > the agent did, never on what it said. A reviewer approves observed behaviour, not a prompt
 > diff. See [how it works](docs/ARCHITECTURE.md#checks-an-agents-own-tests).
 >
-> Start with [docs/DESIGN.md](docs/DESIGN.md): the decisions, the trade-offs, what would change
-> in production, and what is not built or not verified. What is built and how each part was
-> verified is in the [status table](docs/ARCHITECTURE.md#status).
+> Start with the [notes for reviewers](REVIEWER_NOTES.md): why it is built this way, the
+> trade-offs, what is verified and what is not, what would change in production, and how I
+> would run it as a real project. The design itself is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ```mermaid
 flowchart LR
@@ -42,7 +42,8 @@ its team approves it.
 
 | | |
 |---|---|
-| [docs/DESIGN.md](docs/DESIGN.md) | The write-up: decisions, trade-offs, production changes, what is not built |
+| [REVIEWER_NOTES.md](REVIEWER_NOTES.md) | For reviewers: decisions and their costs, shortcuts, what is verified, production changes, next steps, how I would run the real project |
+| [docs/DESIGN.md](docs/DESIGN.md) | The design: the problem, three rules, one mechanism, the parts, the key decisions |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | For people who use an agent, run one for their team, own a source, or audit |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | For developers: set up, find your way, add a source, a policy, a model, a page |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | For operators: processes, settings, secrets, scaling, what to watch, what to do when it breaks |

@@ -17,7 +17,7 @@ person's approval.
 | Understand how it is built | [Architecture](ARCHITECTURE.md), [decisions](decisions/README.md) |
 | Run it: settings, secrets, scaling, incidents | [Operations](OPERATIONS.md), [benchmark](BENCHMARK.md) |
 | Know what can go wrong and what stops it | [Threat model](THREAT_MODEL.md), [safety report](SAFETY.md) |
-| Read why it is designed this way, and what is missing | [Design notes](DESIGN.md), [plan](PLAN.md) |
+| Read how it is designed and why | [Design](DESIGN.md), [plan](PLAN.md), [notes for reviewers](../REVIEWER_NOTES.md) |
 
 Three rules hold everywhere:
 

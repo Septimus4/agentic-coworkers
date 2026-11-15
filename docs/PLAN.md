@@ -1,7 +1,8 @@
 # Agentic coworkers for Foo Corp — plan
 
 Status: draft v3 for review · 2026-11-13 · budget: 1 working day
-This is the plan, kept as written. What was built, cut and learned is in [DESIGN.md](DESIGN.md).
+This is the plan, kept as written. What was built is in [DESIGN.md](DESIGN.md); what was cut
+and learned is in the [notes for reviewers](../REVIEWER_NOTES.md).
 Decided: Python · OpenAI-compatible model API (Claude models first) · GitHub repo with GitHub Actions · server-rendered console (HTMX) · Cedar for policy
 New in v3: corporate IdP (Keycloak as stand-in), delegation tokens, Cedar policy engine
 
