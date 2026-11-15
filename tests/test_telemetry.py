@@ -137,3 +137,23 @@ def test_only_requests_that_belong_to_a_run_are_traced() -> None:
 def test_a_run_without_a_trace_has_no_trace_id() -> None:
     assert telemetry.trace_id({}) is None
     assert telemetry.trace_id(None) is None
+
+
+def test_the_dashboard_reads_only_metrics_the_platform_emits() -> None:
+    """A renamed instrument would leave a panel silently empty, so the shipped dashboard is
+    checked against the instruments defined in ``telemetry``."""
+    import json
+    import re
+
+    dashboard = json.loads(Path("deploy/grafana/coworkers.json").read_text())
+    exprs = [t["expr"] for p in dashboard["panels"] for t in p.get("targets", []) if "expr" in t]
+    used = {
+        re.sub(r"(_seconds)?(_total|_bucket|_sum|_count)$", "", name)
+        for e in exprs
+        for name in re.findall(r"\b((?:coworkers|gen_ai)_[a-z_]+)[{\[]", e)  # metrics, not labels
+    }
+    source = Path(telemetry.__file__).read_text()
+    emitted = {n.replace(".", "_") for n in re.findall(r'create_\w+\(\s*"([^"]+)"', source)}
+    assert used, "the dashboard queries none of the platform's metrics"
+    assert used <= emitted, f"not emitted by the platform: {sorted(used - emitted)}"
+    assert len({p["id"] for p in dashboard["panels"]}) == len(dashboard["panels"])

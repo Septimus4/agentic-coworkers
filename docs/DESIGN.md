@@ -56,7 +56,7 @@ model obeys the injected instruction completely, and the platform still holds.
 | Authentication | People: OpenID Connect with PKCE against the IdP (Keycloak stands in) for the console; Mattermost's own identity in chat. Agents: a registered identity with an owner, and a bot account | Smoke test signs in through Keycloak as two people | Services still share one static secret |
 | Authorization | Cedar policies with three outcomes; a token per action; access to a source granted by the source's owners, with an end date; console rules as tested functions | Property tests on the policies; token and token-service tests; 69 controls in [SAFETY.md](SAFETY.md) | Policy replay against past decisions; access review reminders |
 | Audit | Append-only log, each event committing to the previous one; who asked, which agent and version, which action, which policies decided, the outcome. No content. A console page that verifies the chain | Tamper test | Export; anchoring the chain outside the database |
-| Observability | One OpenTelemetry trace per request across all processes, GenAI conventions, no content in spans; metrics for runs, durations, queue wait, decisions, tokens; every run page links to its trace | Test with an in-memory exporter; checked in Tempo and Prometheus | A dashboard, alerts, logs tied to traces |
+| Observability | One OpenTelemetry trace per request across all processes, GenAI conventions, no content in spans; metrics for runs, durations, queue wait, decisions, tokens; every run page links to its trace; a Grafana dashboard provisioned with the stack | Test with an in-memory exporter; checked in Tempo and Prometheus; every dashboard query run against live data | Alerts, logs tied to traces, keeping data across restarts |
 | Scaling | Stateless processes around Postgres as the queue; a waiting run holds no worker; workers scale out; the surface runs as replicas with failover; a per-agent cap and a per-person rate limit share capacity between teams | [BENCHMARK.md](BENCHMARK.md): linear from 1 to 16 slots; about 59 runs per second with model time removed. Failover verified live | An autoscaler; token budgets per team; bots are not rebalanced between replicas |
 | Each team's own agent | Per agent version: instructions, skills, channels, sources, model, step limit, and per action "off" or "without asking each time", as Cedar policies under the platform's ceilings | Policy, token-service, console and worker tests | Source owners setting ceilings from the console |
 | Configuration and secrets | Masked secrets with no defaults, read from the environment or mounted files; production settings checked at start; read-only, unprivileged containers | Tests; containers checked live | A vault integration; key rotation with overlap |
@@ -138,7 +138,7 @@ These are shortcuts, not design positions. Each is small to change.
   will not hold for hundreds of agents; the plugin also gives a side panel, message-menu
   entries and streaming.
 - Budgets per run, agent and team; rate limits per person; alerts on refusal and error rates;
-  dashboards; a runbook for the kill switch.
+  dashboards per team; a runbook for the kill switch.
 - Signed, scanned images; staged rollout; the quality suite on a schedule with a real model.
 
 **Governance**
@@ -155,7 +155,7 @@ These are shortcuts, not design positions. Each is small to change.
 
 Planned at some point in [PLAN.md](PLAN.md) and left out: the platform as an MCP server;
 scheduled routines and event triggers; drafting an agent from a description; policy replay;
-token and cost budgets; a Grafana dashboard; a Responses API adapter; forms for skill
+token and cost budgets; alert rules; a Responses API adapter; forms for skill
 parameters; adding a source from the console; IdP-issued service credentials; access review
 reminders; feedback buttons on answers; long-term memory; a search index; a Kubernetes
 deployment. The residual risks are listed in [THREAT_MODEL.md](THREAT_MODEL.md).

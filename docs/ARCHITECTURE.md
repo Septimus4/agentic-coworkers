@@ -648,7 +648,9 @@ Metrics: `coworkers.runs` (by agent and outcome), `coworkers.run.duration`,
 `coworkers.context.results_cleared`, and `gen_ai.client.token.usage` (by model and token
 type). Everything is exported over OTLP to the
 `otel` container (Grafana, Tempo, Prometheus) when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and is
-a no-op otherwise. Grafana is at http://localhost:3001 (Explore → Tempo).
+a no-op otherwise. Grafana is at http://localhost:3001 and opens on the platform's dashboard,
+provisioned from `deploy/grafana/` (rows: overview, runs and capacity, policy, model, hops,
+traces); Explore → Tempo for single traces.
 
 ## Data model
 
@@ -803,7 +805,7 @@ the tools of sources they hold a live grant for.
 | Mesh: directory search (`agents.find`) by words and by meaning, and a question back | Built, tested with 34 agents and a stand-in embedding model. A question back verified live through Mattermost with the real model, including the person answering in the thread. The search verified with the real chat and embedding models against the test database, not on the demo stack, whose four seeded agents fit in the directory shown, so nothing is embedded |
 | Context budget per model call, old results cleared | Built, tested (property tests); verified live with the real model and the budget forced to 3,000 tokens |
 | Workers handle several runs at once (`WORKER_CONCURRENCY`, default 4) | Built |
-| Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |
+| Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. A provisioned Grafana dashboard, every query checked against live data and its metric names by a test. No alerts, and logs are not correlated with traces |
 | Team settings per agent: model, step limit, per-action choices as Cedar policies | Built, tested (policy, token service, console, worker) |
 | Sharing capacity: per-agent cap, per-person rate limit; surface replicas with failover | Built, tested; failover and two replicas verified live |
 | Configuration: masked secrets with no defaults, `SECRETS_DIR`, production checks, hardened containers | Built, tested; containers verified live |

@@ -122,8 +122,10 @@ links and dates ([how](docs/ARCHITECTURE.md#context-what-a-model-call-may-hold))
   errors, check `sysctl net.ipv4.ip_forward` on the host; Docker needs it to be `1`. As a
   fallback, `scripts/dev-up.sh` runs the platform processes on the host instead.
 - **Traces and metrics:** `scripts/compose.sh up -d otel`, then Grafana at
-  http://localhost:3001 (Explore → Tempo). Each request is one trace, from the chat message
-  through the model, the policy decision, the connector and the approval.
+  http://localhost:3001, which opens on the **Coworkers platform** dashboard: runs, queue
+  wait, policy decisions, model tokens and latency, and every hop of the action path. Each
+  request is one trace (Explore → Tempo), from the chat message through the model, the policy
+  decision, the connector and the approval.
 - **CI** (GitHub Actions) runs the checks, and in a second job does everything above from a
   clean clone with the stand-in model: Foo's systems from the seed, the IdP, the platform,
   the connector tests and the smoke test. About five minutes.

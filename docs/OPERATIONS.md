@@ -142,7 +142,24 @@ issues new ones. There is no overlap period for the old key; see the production 
 
 ## What to watch
 
-Grafana is at http://localhost:3001 (Explore → Tempo for traces, Prometheus for metrics).
+Grafana is at http://localhost:3001 and opens on the **Coworkers platform** dashboard. It is
+provisioned from [`deploy/grafana/coworkers.json`](../deploy/grafana/coworkers.json) when the
+`otel` container starts; change that file, not only the copy in Grafana, then
+`docker restart takehome-otel-1` to load it (a restart keeps the data; recreating does not). A test checks that it
+reads only metrics the platform emits.
+
+| Row | Answers |
+|---|---|
+| Overview | Is it answering: runs finished, failure share, run time, queue wait, denials, tokens |
+| Runs and capacity | Outcomes over time, queue wait p50/p95 (the signal to add workers), run time per agent |
+| Policy | Decisions by effect; which actions were denied, and which went to a person |
+| Model | Tokens per model, provider latency, context clearing |
+| Hops | Tool calls, connector latency, errors per hop, the token endpoint, chat in and out, console and API |
+| Traces | Recent failed requests, each one click from its full trace |
+
+Filter by agent at the top. Panels for the surface and the connectors come from span metrics
+that Tempo derives from traces, so they appear only when traces are exported. Explore → Tempo
+searches traces, Explore → Prometheus the raw metrics:
 
 | Metric | Watch for |
 |---|---|
@@ -153,8 +170,8 @@ Grafana is at http://localhost:3001 (Explore → Tempo for traces, Prometheus fo
 | `gen_ai.client.token.usage` | Cost |
 | `coworkers.context.results_cleared` | Rising: runs read more than the context budget holds. Look at the agents concerned before raising `RUN_CONTEXT_TOKENS` |
 
-No dashboard or alert rules are shipped. Logs are plain text on standard output and are not
-linked to traces.
+No alert rules are shipped. Grafana's data lives in the `otel` container and is lost when it is
+recreated. Logs are plain text on standard output and are not linked to traces.
 
 ## When something is wrong
 

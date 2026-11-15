@@ -1,0 +1,10 @@
+# Loaded by Grafana in the otel container next to its own providers. The dashboard is a file in
+# this repository: edit the JSON (or in Grafana, then export it here), not only in the UI.
+apiVersion: 1
+providers:
+  - name: coworkers
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true
+    options:
+      path: /otel-lgtm/coworkers
