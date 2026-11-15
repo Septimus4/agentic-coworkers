@@ -1,7 +1,7 @@
 # Design notes
 
 The write-up the brief asks for: the design decisions, the trade-offs taken, and what would be
-different in a production system. It also says what is not built and how the time was spent.
+different in a production system. It also says what is not built and what was not verified.
 
 For what exists and how it works, with diagrams, read [ARCHITECTURE.md](ARCHITECTURE.md). For
 a guided tour of the running system, [DEMO.md](DEMO.md).

@@ -4,9 +4,8 @@ A platform that lets any team at Foo Corp run an AI coworker in Mattermost. The 
 answers from Foo's own systems with the asker's permissions, cites its sources with dates, and
 acts only within limits set by policy.
 
-The core is small:
-> **no decision, no token; no token, no action.** Everything else (console, approvals, mesh,
-> API, documentation site) sits on that one path.
+> The core is small: **no decision, no token; no token, no action.** Everything else
+> (console, approvals, mesh, API, documentation site) sits on that one path.
 >
 > One thing to look at first: **an agent has to pass its own tests before it goes live.** Each
 > version carries its team's checks (`who owns billing? | uses code.owners`). They run against
@@ -16,8 +15,8 @@ The core is small:
 > [step 8 of the demo](docs/DEMO.md#8-a-change-has-to-pass-the-agents-own-tests).
 >
 > Start with [docs/DESIGN.md](docs/DESIGN.md): the decisions, the trade-offs, what would change
-> in production, and what is not built or not verified. What is built and how each part was verified is in the
-> [status table](docs/ARCHITECTURE.md#status).
+> in production, and what is not built or not verified. What is built and how each part was
+> verified is in the [status table](docs/ARCHITECTURE.md#status).
 
 ```mermaid
 flowchart LR
@@ -44,7 +43,7 @@ its team approves it.
 
 | | |
 |---|---|
-| [docs/DESIGN.md](docs/DESIGN.md) | The write-up: decisions, trade-offs, production changes, what is not built, time spent |
+| [docs/DESIGN.md](docs/DESIGN.md) | The write-up: decisions, trade-offs, production changes, what is not built |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | For people who use an agent, run one for their team, own a source, or audit |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | For developers: set up, find your way, add a source, a policy, a model, a page |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | For operators: processes, settings, secrets, scaling, what to watch, what to do when it breaks |
