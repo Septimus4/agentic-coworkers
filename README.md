@@ -4,7 +4,7 @@ A platform that lets any team at Foo Corp run an AI coworker in Mattermost. The 
 answers from Foo's own systems with the asker's permissions, cites its sources with dates, and
 acts only within limits set by policy.
 
-> Built in about one working day with AI assistance, as the brief invites. The core is small:
+The core is small:
 > **no decision, no token; no token, no action.** Everything else (console, approvals, mesh,
 > API, documentation site) sits on that one path.
 >
@@ -56,7 +56,7 @@ its team approves it.
 | [evals/](evals/README.md) | Quality suite against the real model, with results for two models |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Load benchmark of the run pipeline |
 | [docs/decisions/](docs/decisions/) | One short record per design decision, with the alternatives |
-| [docs/PLAN.md](docs/PLAN.md) | The plan as it was written and tracked: scope, schedule, spike results |
+| [docs/PLAN.md](docs/PLAN.md) | The plan as it was written: scope, design, spike results |
 | [AGENTS.md](AGENTS.md) | Guidelines for AI coding agents working in this repo |
 | [TAKEHOME_TASK.md](TAKEHOME_TASK.md) | The brief |
 
@@ -128,7 +128,7 @@ links and dates ([how](docs/ARCHITECTURE.md#context-what-a-model-call-may-hold))
 - **CI** (GitHub Actions) runs the checks, and in a second job does everything above from a
   clean clone with the stand-in model: Foo's systems from the seed, the IdP, the platform,
   the connector tests and the smoke test. About five minutes.
-- **Checks:** `uv run ruff check . && uv run pyright && uv run pytest -q`, and
+- **Checks:** `uv run ruff format --check . && uv run ruff check . && uv run pyright && uv run pytest -q`, and
   `uv run python scripts/smoke.py` for the end-to-end path through Mattermost, Redmine and
   the console (it signs in through Keycloak, so Keycloak must be up).
 

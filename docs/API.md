@@ -133,5 +133,6 @@ else:
 
 ## Limits of this version
 
-No streaming, no webhooks, no rate limits, and no way to start a skill by name. The API is not
+No streaming, no webhooks, and no way to start a skill by name. A person may start
+`RUNS_PER_PERSON_PER_MINUTE` runs a minute, in chat and here together; more get `429`. The API is not
 an MCP server; that is the natural next step for IDE assistants and is not built.

@@ -84,6 +84,7 @@ are asked again. Requests also appear in the console under **Waiting for you**.
 | It says | Why | What to do |
 |---|---|---|
 | It cannot work in this channel | Private channels and group messages are kept out of AI tools by company policy. Nothing was stored or sent to a model | Ask in a direct message or an open channel |
+| It is not set up to work in this channel | Its team chose where it works; the reply names those channels. Nothing was stored or sent to a model | Ask it there, or in a direct message |
 | You do not have access | The system refused you, not the agent | Ask the system's owners for access, as you would without an agent |
 | It is not allowed to do that | Some actions, like deleting, are closed to every agent | Do it yourself in the system |
 | That is a lot of questions in one minute | Each person can start a limited number of questions per minute, so one flood does not slow everyone down | Wait a moment and ask again |
@@ -210,8 +211,8 @@ allowed, needs the person's approval, or is forbidden, and which rule says so.
 A source is a connected system: the wiki, tickets, code. Each has an owning team, shown under
 **Sources**.
 
-- Requests for access appear under **Waiting for you** and on the **Sources** page. Approve
-  with an end date (30 days, 90 days, a year) or decline. The request says why the team wants
+- Requests for access appear under **Waiting for you**, where you approve them with an end
+  date (30 days, 90 days, a year) or decline. The request says why the team wants
   it.
 - You can end an agent's access at any time. It applies to the agent's next action.
 - Access to a source lets an agent use it **for people who already have access themselves**.
@@ -223,8 +224,9 @@ A source is a connected system: the wiki, tickets, code. Each has an owning team
 who did it and which policy decided. **Verify chain** checks that no entry was changed or
 removed. The log holds no message text and no content from the systems.
 
-**Platform admins** can suspend any agent and end any access. They cannot approve an agent
-version or grant access to a source: those stay with the team and the source's owners.
+**Platform admins** can suspend any agent and end any access. Being an admin does not let
+anyone approve an agent version or grant access to a source: those stay with the team and the
+source's owners. An admin who is also on a team has that team's rights, like anyone else.
 
 ## Questions people ask
 

@@ -27,7 +27,7 @@ No model key? Set `MODEL_DEFAULT=scripted` for a rule-based stand-in that needs 
 ```sh
 uv run ruff format . && uv run ruff check .       # format and lint
 uv run pyright                                    # types
-uv run pytest -q                                  # tests (about 10 s)
+uv run pytest -q                                  # tests (about 20 s)
 uv run python scripts/smoke.py                    # end to end, through Mattermost and Keycloak
 ```
 
@@ -158,7 +158,7 @@ Policies are Cedar files in `policies/`. `forbid` always wins over `permit`.
 Anything that speaks the chat-completions format is configuration: `OPENAI_BASE_URL`,
 `OPENAI_API_KEY`, `MODEL_DEFAULT`. For a different wire format, implement the `Model`
 protocol in `model/base.py` (one method, `turn(messages, tools)`) next to `model/chat.py`,
-and select it in `worker.build_model`. Test it with recorded responses, as `tests/test_model.py`
+and select it in `worker.models`. Test it with recorded responses, as `tests/test_model.py`
 does; never against a live provider.
 
 ### Add a console page or action
@@ -210,7 +210,8 @@ served by the API at `/help` (the console links to it). The image build runs it,
 link between pages fails the build.
 
 ```sh
-cd website && npm install && npm start     # live preview on http://localhost:3000/help/
+cd website && npm install && npm start -- --port 3002   # preview on http://localhost:3002/help/
+                                                        # (3000 is Foo's Gitea)
 ```
 
 Write for both: plain Markdown that reads well on GitHub. Mermaid for diagrams, no MDX, and

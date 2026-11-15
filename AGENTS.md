@@ -7,7 +7,7 @@ repository, and it is a fair summary for a human contributor too.
 
 A platform that lets teams at Foo Corp run "agentic coworkers" in Mattermost. Start with
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (what exists, with diagrams), then
-[docs/PLAN.md](docs/PLAN.md) (the target and schedule) and [docs/decisions/](docs/decisions/)
+[docs/PLAN.md](docs/PLAN.md) (the target as planned) and [docs/decisions/](docs/decisions/)
 (why things are the way they are).
 
 ## Invariants you must not break

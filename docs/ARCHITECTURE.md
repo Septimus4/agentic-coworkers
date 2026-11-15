@@ -485,7 +485,7 @@ a page offers, and again in the handler that makes the change.
 | A second member of that team | Approve a version, which publishes it. Never the author |
 | Member of the team that owns a source | Approve access for 30, 90 or 365 days, decline, end it. Never the person who asked |
 | Auditor | Read the audit log and verify its chain; see every run without content |
-| Platform admin | Suspend any agent, end any access, read the audit log. Cannot publish a version or grant access to a source |
+| Platform admin | Suspend any agent, end any access, read the audit log. The role adds no right to publish a version or grant access; an admin on a team has that team's rights (the seeded `admin` is on every team) |
 
 Two rules recur. **Separation of duties**: nobody approves what they asked for, in code and as
 a database constraint. **Content follows the asker**: an agent reads sources with the asker's
@@ -505,6 +505,9 @@ stateDiagram-v2
   published --> retired
   suspended --> retired
 ```
+
+`retired` exists in the schema and hides an agent from every page, but nothing in the console
+or the API sets it yet.
 
 - **Versions are immutable.** A change is a new version; the live one keeps running until a
   second team member approves the new one.
@@ -789,15 +792,15 @@ the tools of sources they hold a live grant for.
 | Console: directory, agent page with policy table, versions with second-person approval, sandbox, sources and access requests, runs, "waiting for you", audit | Built, tested (handlers with a database, rules as unit tests) |
 | Provisioner; surface follows the registry (publish and kill switch without restart) | Built; name check tested, the rest verified live and by `scripts/smoke.py` |
 | Services authenticate with IdP-issued credentials | Not built: workers still present a shared service secret to the token endpoint |
-| Add a source from the console, policy replay, budgets and rate limits | Not built |
+| Add a source from the console, policy replay, token and cost budgets | Not built |
 | Audience rule: private delivery, notice in the room, share by the asker | Built, tested; verified live by `scripts/smoke.py` |
 | Skills: menu, buttons under answers, emoji on a message | Built, tested; verified live by `scripts/smoke.py` |
 | Skill forms (parameters in a dialog) | Not built |
-| Integration API (`/api/v1`) with an OpenAPI description, IdP access tokens, device sign-in script | Built, tested; verified live and by `scripts/smoke.py`. No rate limits, no streaming |
+| Integration API (`/api/v1`) with an OpenAPI description, IdP access tokens, device sign-in script | Built, tested; verified live and by `scripts/smoke.py`. No streaming |
 | Documentation site (Docusaurus over `docs/`, served at `/help`, linked from the console) | Built; broken links fail the image build; checked by `scripts/smoke.py` |
 | Run reliability: one reply per run, conversation saved before each action, graceful worker stop, delivery retried when chat is down | Built, tested (`tests/test_worker.py`, `tests/test_loop.py`, `tests/test_queue.py`, `tests/test_audience.py`) |
 | Mesh: `agents.ask`, front door `@foo`, four seeded agents | Built, tested; verified live with the real model. Token budget per chain not built |
-| Mesh: directory search (`agents.find`) by words and by meaning, and a question back | Built, tested with 34 agents and a stand-in embedding model. A question back verified live through Mattermost with the real model, including the person answering in the thread. The search verified with the real chat and embedding models against the test database, not on the demo stack, which has five agents and so embeds nothing |
+| Mesh: directory search (`agents.find`) by words and by meaning, and a question back | Built, tested with 34 agents and a stand-in embedding model. A question back verified live through Mattermost with the real model, including the person answering in the thread. The search verified with the real chat and embedding models against the test database, not on the demo stack, whose four seeded agents fit in the directory shown, so nothing is embedded |
 | Context budget per model call, old results cleared | Built, tested (property tests); verified live with the real model and the budget forced to 3,000 tokens |
 | Workers handle several runs at once (`WORKER_CONCURRENCY`, default 4) | Built |
 | Tracing and metrics | Built, tested; verified against Tempo and Prometheus with a real run. No dashboard yet, and logs are not correlated with traces |

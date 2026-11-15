@@ -14,7 +14,7 @@ and the platform overlay (`deploy/compose.platform.yml`).
 |---|---|---|---|
 | `api` | Token service, button callback, console, integration API, this documentation at `/help` | Token signing key, button key, IdP client secret | Stateless; several behind a load balancer |
 | `worker` | Claims runs and runs the model | Model key, service secret | `--scale worker=N` |
-| `surface` | Listens in Mattermost, delivers answers | Bot tokens (encrypted at rest), button key | One per bot connection today |
+| `surface` | Listens in Mattermost, delivers answers | Bot tokens (encrypted at rest), button key | Replicas for failover; each bot has one listener |
 | `tickets`, `code`, `wiki-connector` | MCP servers in front of Redmine, Gitea, BookStack | That system's credential only | Stateless |
 | `provisioner` | Creates the Mattermost bot of each published agent | Mattermost admin credential | One |
 | `sync` | Loads `sources/` and `agents/` into the registry, then exits | Token signing key (read-only) | Runs once per start |
@@ -176,6 +176,7 @@ the next action.
 | An agent reads the same page twice in one run | The page was cleared from its conversation to fit the context budget | The run's page shows how many results were cleared; `RUN_CONTEXT_TOKENS` |
 | The front door says no agent fits | The right agent's one-line description says too little; or the worker logs "embedding failed" and agents are matched by words only | The agent's page → **Change** → **What it is for**; `scripts/compose.sh logs worker` |
 | A version cannot be approved | Its checks have not all passed for that version | The **Checks** table on the agent's page shows what the agent did per check |
+| A bot replies that it is not set up for a channel | That channel is not in the agent's version; Mattermost adds every bot to `town-square` and `off-topic` | The agent's page → **Change** → **Channels** |
 | A new agent has no bot | `provisioner` down, or the name belongs to a person | The agent's page shows the error |
 | Console sign-in loops or fails | Keycloak still starting, or realm not imported | `scripts/compose.sh logs keycloak` |
 | Redmine unhealthy on first start | It restarts once during the seed restore | Run the `up` command again |
@@ -188,6 +189,7 @@ Everything is in the `platform-db` Postgres.
 | Table | Holds | Sensitive |
 |---|---|---|
 | `agents`, `agent_versions`, `sources`, `grants` | The registry | No |
+| `agent_index` | Search vectors of live agents, rebuilt when missing | No |
 | `runs`, `run_steps`, `actions`, `outbox` | Work in progress and history, **including what people asked and what agents read** | Yes |
 | `approvals` | Requests to people, with the exact payload | Yes |
 | `audit_events` | The record: ids, decisions and hashes, no content | Integrity matters |

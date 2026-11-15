@@ -124,7 +124,7 @@ does nothing else and is small.
 
 | Threat | Control | Evidence |
 |---|---|---|
-| One person changes an agent and puts it live | A second team member approves; never the author, never an admin | CON-02 |
+| One person changes an agent and puts it live | A second team member approves; never the author. Being a platform admin adds no right to approve | CON-02 |
 | A team grants itself access to another team's system | The source's owners decide, never the requester; access expires | CON-03 |
 | A team's policy loosens the platform's | `forbid` wins over `permit`, property-tested | POL-01, POL-02, POL-03 |
 | A team lets its agent skip an approval the platform requires | Team choices are policies under the platform's ceilings; they can waive asking only where no ceiling demands it | POL-07 |
@@ -203,7 +203,11 @@ Stated plainly, most serious first. None of these is tested as "handled", becaus
     the asking agent's words. Text planted in a source could make an agent ask for something
     it has no need of. The reply is an ordinary chat message under the same rules as any
     other, and nothing checks that the question was needed.
-17. **This is a development deployment**: Keycloak in dev mode with a default admin password,
+17. **The seeded admin account is on every team.** The admin role grants no approval, but
+    `admin` is a member of every team group, so it can approve any team's version and any
+    source's access requests as a member. Production: give admin roles to accounts that
+    belong to no team.
+18. **This is a development deployment**: Keycloak in dev mode with a default admin password,
     seeded demo passwords, no TLS, images not scanned. `ENVIRONMENT=production` makes the
     platform refuse its own laptop settings; it cannot check what surrounds it.
 

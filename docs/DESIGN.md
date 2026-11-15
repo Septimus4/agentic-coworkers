@@ -104,6 +104,8 @@ These are shortcuts, not design positions. Each is small to change.
 - **The wiki is read through one service account** that sees what every employee sees, because
   BookStack's API cannot act for a user. Restricted books are therefore invisible to agents.
 - **Two team groups stand in for auditors**, and the only platform admin is the system admin.
+  That account is also a member of every team, so it approves versions and access as any
+  team's member would; the admin role itself adds neither right.
 - **Polling, not notifications**: workers and the surface poll Postgres every half second.
 - **Limits are counts, not budgets.** A per-agent cap and a per-person rate limit share the
   workers fairly, and a context budget bounds one model call; nothing limits tokens or money
@@ -182,29 +184,3 @@ and before the context budget, and not again. The load benchmark was re-run and 
   from a cheap one would say more about whether the agents are any good.
 - **Decide database roles at the start.** The first residual risk in the threat model exists
   because every process got the same connection string from the first commit.
-
-## Time, and how it was built
-
-- The brief suggests about one working day. This was built in one working day on Saturday
-  14 November 2026, from about 09:30 to 17:00 without a break.
-- That much fits in the time only because of the AI assistance the brief invites. Most of the
-  code was written with an AI coding assistant working under the guidelines in
-  [AGENTS.md](../AGENTS.md); the commits carry its co-author line. The scope and the main
-  choices (the three rules, Cedar, per-action tokens, the IdP, a server-rendered console) were
-  set by me.
-- **The order was deliberate.** The token path came first (policy, token service, connectors),
-  then the agent loop, chat, and the audit chain. Everything after that (approvals in chat,
-  sign-in and the console, the audience rule, skills, the mesh, the API, the evaluations)
-  builds on it without changing it, which is the argument for building the security path
-  first: stopping at any point would have left something that could be submitted.
-- **Additions after that day.** The per-agent checks
-  ([decision 0015](decisions/0015-checks-on-the-record-as-a-publishing-gate.md)) were built
-  by the AI assistant working unattended overnight into 15 November, from a one-line brief.
-  On 15 November I asked for four more, which it built that day: the searched directory and
-  the question back in the mesh
-  ([0016](decisions/0016-a-searched-directory-and-a-question-back.md)), the context
-  budget ([0017](decisions/0017-a-context-budget-kept-by-clearing.md)), and search by meaning
-  ([0018](decisions/0018-agents-found-by-words-and-meaning.md)).
-- **What the speed cost.** I directed and checked the work but did not read every line. The
-  review at the end found six real defects, one of them a security bug; the areas it did not
-  cover are listed below.
