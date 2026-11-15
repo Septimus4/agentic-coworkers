@@ -112,6 +112,7 @@ and its trace.
 | `401` | No token, or one that is expired or not issued for this API |
 | `404` | No such agent or it is not live; no such run or it is someone else's |
 | `422` | The body is not valid: `question` is required, at most 4,000 characters |
+| `429` | This person started too many runs in the last minute, in chat and here together. Wait for `Retry-After` |
 
 ## A complete example
 

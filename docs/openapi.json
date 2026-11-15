@@ -6,11 +6,17 @@
     "description": "A run started here acts as the person the access token belongs to: the agent reads what that person may read, and the answer is returned to that person only.\n\nAnything an agent wants to change waits for that person's approval in the console or in chat. This API cannot approve.",
     "version": "1.0.0"
   },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ],
   "paths": {
     "/agents": {
       "get": {
         "summary": "List the agents that can be asked",
-        "operationId": "agents_agents_get",
+        "description": "Every live agent at Foo. Each answers as the person who asks it.",
+        "operationId": "list_agents",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -21,10 +27,13 @@
                     "$ref": "#/components/schemas/Agent"
                   },
                   "type": "array",
-                  "title": "Response Agents Agents Get"
+                  "title": "Response List Agents"
                 }
               }
             }
+          },
+          "401": {
+            "description": "No token, or one that is expired or not for this API."
           }
         },
         "security": [
@@ -38,7 +47,7 @@
       "post": {
         "summary": "Ask an agent",
         "description": "Starts a run and returns at once. Poll the run until its status is `done` or `failed`.",
-        "operationId": "ask_agents__agent_id__runs_post",
+        "operationId": "ask_agent",
         "security": [
           {
             "HTTPBearer": []
@@ -95,6 +104,9 @@
               }
             }
           },
+          "401": {
+            "description": "No token, or one that is expired or not for this API."
+          },
           "404": {
             "description": "No such agent, or it is not live."
           },
@@ -117,7 +129,7 @@
     "/runs/{run_id}": {
       "get": {
         "summary": "Read a run: its status, and the answer once it is done",
-        "operationId": "run_runs__run_id__get",
+        "operationId": "read_run",
         "security": [
           {
             "HTTPBearer": []
@@ -145,6 +157,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "No token, or one that is expired or not for this API."
           },
           "404": {
             "description": "No such run, or it is someone else's."
@@ -174,11 +189,13 @@
           },
           "name": {
             "type": "string",
-            "title": "Name"
+            "title": "Name",
+            "description": "Its display name."
           },
           "description": {
             "type": "string",
-            "title": "Description"
+            "title": "Description",
+            "description": "What it is for, in one sentence, as its team wrote it."
           },
           "team": {
             "type": "string",
@@ -213,11 +230,13 @@
           "id": {
             "type": "string",
             "format": "uuid",
-            "title": "Id"
+            "title": "Id",
+            "description": "The approval request."
           },
           "action": {
             "type": "string",
             "title": "Action",
+            "description": "What the agent wants to do.",
             "examples": [
               "tickets.create"
             ]
@@ -250,7 +269,11 @@
             "type": "string",
             "maxLength": 4000,
             "minLength": 1,
-            "title": "Question"
+            "title": "Question",
+            "description": "Asked as the person the token belongs to.",
+            "examples": [
+              "who owns billing?"
+            ]
           }
         },
         "type": "object",
@@ -264,11 +287,16 @@
           "id": {
             "type": "string",
             "format": "uuid",
-            "title": "Id"
+            "title": "Id",
+            "description": "Use it to read the run again."
           },
           "agent": {
             "type": "string",
-            "title": "Agent"
+            "title": "Agent",
+            "description": "The agent asked.",
+            "examples": [
+              "eng-oncall"
+            ]
           },
           "status": {
             "type": "string",
@@ -278,7 +306,8 @@
               "done",
               "failed"
             ],
-            "title": "Status"
+            "title": "Status",
+            "description": "`working` until it ends; `waiting_for_approval` while a change waits for the person; then `done` or `failed`."
           },
           "answer": {
             "anyOf": [
@@ -303,7 +332,8 @@
           "created_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Created At"
+            "title": "Created At",
+            "description": "When the question was asked."
           },
           "finished_at": {
             "anyOf": [
@@ -315,7 +345,8 @@
                 "type": "null"
               }
             ],
-            "title": "Finished At"
+            "title": "Finished At",
+            "description": "Set once the status is `done` or `failed`."
           },
           "url": {
             "type": "string",

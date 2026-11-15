@@ -82,20 +82,25 @@ class AccessTokens:
 
 class Agent(BaseModel):
     id: str = Field(description="How the agent is addressed, here and in chat.")
-    name: str
-    description: str
+    name: str = Field(description="Its display name.")
+    description: str = Field(description="What it is for, in one sentence, as its team wrote it.")
     team: str = Field(description="The team that owns the agent and answers for it.")
 
 
 class Question(BaseModel):
-    question: str = Field(min_length=1, max_length=4000)
+    question: str = Field(
+        min_length=1,
+        max_length=4000,
+        description="Asked as the person the token belongs to.",
+        examples=["who owns billing?"],
+    )
 
 
 class PendingApproval(BaseModel):
     """Something the agent wants to change. Only the person decides, in the console or chat."""
 
-    id: UUID
-    action: str = Field(examples=["tickets.create"])
+    id: UUID = Field(description="The approval request.")
+    action: str = Field(description="What the agent wants to do.", examples=["tickets.create"])
     arguments: dict[str, Any] = Field(description="Exactly what would be sent.")
     decide_at: str = Field(description="Console page where the person approves or declines.")
 
@@ -112,15 +117,18 @@ _STATUS: dict[str, Status] = {
 
 
 class Run(BaseModel):
-    id: UUID
-    agent: str
-    status: Status
+    id: UUID = Field(description="Use it to read the run again.")
+    agent: str = Field(description="The agent asked.", examples=["eng-oncall"])
+    status: Status = Field(
+        description="`working` until it ends; `waiting_for_approval` while a change waits for "
+        "the person; then `done` or `failed`."
+    )
     answer: str | None = Field(description="Set once the status is `done`.")
     approvals: list[PendingApproval] = Field(
         description="Not empty while the status is `waiting_for_approval`."
     )
-    created_at: datetime
-    finished_at: datetime | None
+    created_at: datetime = Field(description="When the question was asked.")
+    finished_at: datetime | None = Field(description="Set once the status is `done` or `failed`.")
     url: str = Field(description="The run in the console: sources, actions, decisions, trace.")
 
 
@@ -134,6 +142,10 @@ app = FastAPI(
         "Anything an agent wants to change waits for that person's approval in the console "
         "or in chat. This API cannot approve."
     ),
+    # The app is mounted at /api/v1; without this a reader of the description, or a generated
+    # client, would call /agents on the console's root.
+    servers=[{"url": "/api/v1"}],
+    responses={401: {"description": "No token, or one that is expired or not for this API."}},
     docs_url=None,
     redoc_url=None,
 )
@@ -162,7 +174,12 @@ def _pool(request: Request) -> Pool:
     return request.app.state.pool
 
 
-@app.get("/agents", summary="List the agents that can be asked")
+@app.get(
+    "/agents",
+    operation_id="list_agents",
+    summary="List the agents that can be asked",
+    description="Every live agent at Foo. Each answers as the person who asks it.",
+)
 async def agents(request: Request, user: Caller) -> list[Agent]:
     async with _pool(request).connection() as conn:
         cur = await conn.execute(
@@ -183,6 +200,7 @@ async def agents(request: Request, user: Caller) -> list[Agent]:
 
 @app.post(
     "/agents/{agent_id}/runs",
+    operation_id="ask_agent",
     status_code=202,
     summary="Ask an agent",
     responses={
@@ -233,6 +251,7 @@ async def ask(
 
 @app.get(
     "/runs/{run_id}",
+    operation_id="read_run",
     summary="Read a run: its status, and the answer once it is done",
     responses={404: {"description": "No such run, or it is someone else's."}},
 )
