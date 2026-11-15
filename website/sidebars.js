@@ -2,7 +2,7 @@
 module.exports = {
   docs: [
     'index',
-    {type: 'category', label: 'Use', collapsed: false, items: ['USER_GUIDE', 'DEMO']},
+    {type: 'category', label: 'Use', collapsed: false, items: ['USER_GUIDE']},
     {type: 'category', label: 'Integrate', collapsed: false, items: ['API']},
     {
       type: 'category',

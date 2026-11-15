@@ -436,7 +436,7 @@ Hypothesis, pytest, Docker Compose, GitHub Actions. New services: Postgres 16, K
 
 ## 7. Demo script (6 minutes)
 
-> This was the plan. The script for what was built is [DEMO.md](DEMO.md).
+> This was the plan, not a script of what was built.
 
 1. `#eng-all`: "who owns api-gateway?" → correct owner, stale catalog flagged, sources.
 2. `#payroll`: the same bot is refused; show there is no run and no model call.

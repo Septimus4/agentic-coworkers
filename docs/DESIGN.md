@@ -3,8 +3,11 @@
 The write-up the brief asks for: the design decisions, the trade-offs taken, and what would be
 different in a production system. It also says what is not built and what was not verified.
 
-For what exists and how it works, with diagrams, read [ARCHITECTURE.md](ARCHITECTURE.md). For
-a guided tour of the running system, [DEMO.md](DEMO.md).
+For what exists and how it works, with diagrams, read [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Most of the code was written with an AI coding assistant, as the brief invites, working under
+the guidelines in [AGENTS.md](../AGENTS.md). I set the scope and the main design choices: the
+three rules, Cedar, per-action tokens, the IdP and a server-rendered console.
 
 ## How I read the brief
 

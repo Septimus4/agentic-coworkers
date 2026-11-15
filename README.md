@@ -11,8 +11,7 @@ acts only within limits set by policy.
 > version carries its team's checks (`who owns billing? | uses code.owners`). They run against
 > the real systems as a team member, change nothing, and are graded from the audit log on what
 > the agent did, never on what it said. A reviewer approves observed behaviour, not a prompt
-> diff. See [how it works](docs/ARCHITECTURE.md#checks-an-agents-own-tests) and
-> [step 8 of the demo](docs/DEMO.md#8-a-change-has-to-pass-the-agents-own-tests).
+> diff. See [how it works](docs/ARCHITECTURE.md#checks-an-agents-own-tests).
 >
 > Start with [docs/DESIGN.md](docs/DESIGN.md): the decisions, the trade-offs, what would change
 > in production, and what is not built or not verified. What is built and how each part was
@@ -49,7 +48,6 @@ its team approves it.
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | For operators: processes, settings, secrets, scaling, what to watch, what to do when it breaks |
 | [docs/API.md](docs/API.md) | For integrators: ask an agent from another program, with an [OpenAPI description](docs/openapi.json) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | What is built, with diagrams |
-| [docs/DEMO.md](docs/DEMO.md) | Fifteen minutes through the running system |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | What could go wrong, which control answers it, and the risks that remain |
 | [docs/SAFETY.md](docs/SAFETY.md) | 69 tested controls, generated from the test suite |
 | [evals/](evals/README.md) | Quality suite against the real model, with results for two models |
@@ -104,7 +102,6 @@ checks**: the agent is asked its team's test questions, as that person, and noth
 
 In `#town-square`, `@foo` is the front door: ask it anything and it consults the right team's
 agent for you. If that agent needs one more fact, you get its question instead of a guess.
-[docs/DEMO.md](docs/DEMO.md) walks through all of this in fifteen minutes.
 
 Every model call is kept within a small context budget, far below the model's window: each
 input is bounded where it enters, an agent is shown only the other agents that fit the

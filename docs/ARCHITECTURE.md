@@ -813,7 +813,7 @@ the tools of sources they hold a live grant for.
 | Safety suite: 69 controls incl. red-team cases with a compromised model | Built; gate in CI; report in [SAFETY.md](SAFETY.md) |
 | Quality suite against the real model, baseline, two-model comparison | Built; run on demand; results in [evals/](../evals/README.md) |
 | Load benchmark | Built; results in [BENCHMARK.md](BENCHMARK.md) |
-| Threat model, design write-up, demo script | Written: [THREAT_MODEL.md](THREAT_MODEL.md), [DESIGN.md](DESIGN.md), [DEMO.md](DEMO.md). The residual risks in the threat model are not mitigated |
+| Threat model, design write-up | Written: [THREAT_MODEL.md](THREAT_MODEL.md), [DESIGN.md](DESIGN.md). The residual risks in the threat model are not mitigated |
 | Platform as an MCP server, routines and triggers, drafted agents | Not built |
 | Containers for the platform processes | Built: one image, one compose service per process, each with only its own secrets |
 | Rule-based stand-in model (`MODEL_DEFAULT=scripted`) | Built: runs the whole pipeline with no provider, for CI and load |

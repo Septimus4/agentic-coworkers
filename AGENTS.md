@@ -69,7 +69,7 @@ src/coworkers/
 policies/        *.cedar          sources/  *.yaml          agents/  *.yaml
 tests/           one file per module; tests marked `safety` feed docs/SAFETY.md
 evals/           quality cases and runner (real model), baseline, reports
-docs/            ARCHITECTURE.md, DESIGN.md, THREAT_MODEL.md, SAFETY.md (generated), DEMO.md,
+docs/            ARCHITECTURE.md, DESIGN.md, THREAT_MODEL.md, SAFETY.md (generated),
                  BENCHMARK.md, PLAN.md, decisions/
 website/         Docusaurus site over docs/, built into the image and served at /help
 deploy/          compose overlay; .secrets/ and keycloak/ are generated and git-ignored

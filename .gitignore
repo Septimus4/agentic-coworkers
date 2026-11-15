@@ -9,3 +9,5 @@ __pycache__/
 deploy/keycloak/foo-realm.json
 deploy/.secrets/
 .run/
+# Presentation notes: kept locally, not versioned.
+/DEMO.md
