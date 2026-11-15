@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, case, exists, func, or_, select, update
+from sqlalchemy import and_, case, exists, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert
 
 from coworkers.store.db import Conn, Pool, Row, changed, fetch_all, fetch_one
@@ -70,37 +70,45 @@ async def claim(
 ) -> Row | None:
     """Take the oldest run that is queued, or running with an expired lease.
 
-    Runs of an agent that already has ``per_agent`` in progress are passed over, so one busy
-    team's backlog cannot hold every worker. The cap is approximate under concurrent claims.
+    Runs of an agent that already has ``per_agent`` in progress go last: they are taken only
+    when no other agent has a run waiting. One busy team's backlog therefore cannot hold the
+    workers while others wait, and does not leave them idle when nobody else does. A slot
+    taken that way is held until its run ends, so a team that arrives just after waits for
+    the next one to come free. The cap is approximate under concurrent claims.
 
     ``attempts`` counts claims. A run past ``MAX_ATTEMPTS`` keeps killing its worker; the
     caller ends it with an apology instead of running it again."""
-    r = runs.alias("r")
+
+    # Computed once per claim from the few running rows, not once per waiting run.
     busy = runs.alias("busy")
-    in_progress = (
-        select(func.count())
-        .select_from(busy)
-        .where(
-            busy.c.agent_id == r.c.agent_id,
-            busy.c.state == "running",
-            busy.c.locked_until >= func.now(),
-        )
-        .scalar_subquery()
+    full = (
+        select(busy.c.agent_id)
+        .where(busy.c.state == "running", busy.c.locked_until >= func.now())
+        .group_by(busy.c.agent_id)
+        .having(func.count() >= per_agent)
     )
-    oldest = (
-        select(r.c.id)
-        .where(
-            or_(r.c.state == "queued", and_(r.c.state == "running", r.c.locked_until < func.now())),
-            in_progress < per_agent,
+
+    def oldest(*, capped: bool) -> Any:
+        r = runs.alias("r")
+        return (
+            select(r.c.id)
+            .where(
+                or_(
+                    r.c.state == "queued",
+                    and_(r.c.state == "running", r.c.locked_until < func.now()),
+                ),
+                r.c.agent_id.not_in(full) if capped else true(),
+            )
+            .order_by(r.c.created_at)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+            .scalar_subquery()
         )
-        .order_by(r.c.created_at)
-        .limit(1)
-        .with_for_update(skip_locked=True)
-        .scalar_subquery()
-    )
+
+    # Postgres evaluates the second subquery only when the first finds nothing.
     stmt = (
         update(runs)
-        .where(runs.c.id == oldest)
+        .where(runs.c.id == func.coalesce(oldest(capped=True), oldest(capped=False)))
         .values(
             state="running",
             locked_by=worker,

@@ -106,8 +106,9 @@ class Settings(BaseSettings):
     # answers get worse and dearer as the conversation grows. See ``agent/context.py``.
     run_context_tokens: int = 16_000
     worker_concurrency: int = 4  # runs one worker process works on at a time
-    # Sharing capacity between hundreds of teams: no agent holds more than this many workers
-    # at once, and no person starts more than this many runs a minute.
+    # Sharing capacity between hundreds of teams: while other agents have runs waiting, no
+    # agent holds more than this many workers; no person starts more than this many runs a
+    # minute.
     agent_max_running: int = 8
     runs_per_person_per_minute: int = 30
 

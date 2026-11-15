@@ -3,11 +3,11 @@
 import asyncio
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from coworkers.store import queue
 from coworkers.store.db import Pool, fetch_all
-from coworkers.store.tables import agents, outbox, runs
+from coworkers.store.tables import agents, outbox
 
 
 async def enqueue(pool: Pool, key: str) -> UUID | None:
@@ -81,44 +81,64 @@ async def test_suspended_run_holds_no_worker_and_resumes_with_its_conversation(p
     ]
 
 
-async def test_one_agents_backlog_does_not_take_every_worker(pool: Pool) -> None:
-    """Hundreds of teams share the workers: a busy agent gets its share, not all of them."""
+async def enqueue_for(pool: Pool, agent: str, key: str) -> None:
+    await queue.enqueue(
+        pool,
+        agent_id=agent,
+        agent_version=1,
+        event_key=key,
+        principal="lee.kowalski",
+        venue={"surface": "mattermost"},
+        input={"text": "x"},
+    )
 
-    async def enqueue_for(agent: str, key: str) -> None:
-        await queue.enqueue(
-            pool,
-            agent_id=agent,
-            agent_version=1,
-            event_key=key,
-            principal="lee.kowalski",
-            venue={"surface": "mattermost"},
-            input={"text": "x"},
-        )
 
+async def add_deal_desk(pool: Pool) -> None:
     async with pool.begin() as conn:
         await conn.execute(
             agents.insert().values(
                 id="deal-desk", home_channel="team-deal-desk", sponsor="ada", status="published"
             )
         )
+
+
+async def claim_capped(pool: Pool) -> str | None:
+    run = await queue.claim(pool, worker="w", lease_seconds=60, per_agent=2)
+    return run["agent_id"] if run else None
+
+
+async def test_one_agents_backlog_does_not_take_every_worker(pool: Pool) -> None:
+    """Hundreds of teams share the workers: a busy agent gets its share, not all of them."""
+    await add_deal_desk(pool)
     for i in range(5):
-        await enqueue_for("eng-oncall", f"busy-{i}")
-    await enqueue_for("deal-desk", "quiet-1")
+        await enqueue_for(pool, "eng-oncall", f"busy-{i}")
+    await enqueue_for(pool, "deal-desk", "quiet-1")
 
-    async def claim() -> str | None:
-        run = await queue.claim(pool, worker="w", lease_seconds=60, per_agent=2)
-        return run["agent_id"] if run else None
+    claims = [await claim_capped(pool) for _ in range(3)]
+    assert claims == ["eng-oncall", "eng-oncall", "deal-desk"]  # passed over at its cap
 
-    assert [await claim() for _ in range(4)] == ["eng-oncall", "eng-oncall", "deal-desk", None]
-    one_running = (
-        select(runs.c.id)
-        .where(runs.c.agent_id == "eng-oncall", runs.c.state == "running")
-        .limit(1)
-        .scalar_subquery()
-    )
-    async with pool.begin() as conn:
-        await conn.execute(update(runs).where(runs.c.id == one_running).values(state="done"))
-    assert await claim() == "eng-oncall"  # a slot came free
+
+async def test_a_capped_agent_takes_idle_workers_when_nobody_else_waits(pool: Pool) -> None:
+    """The cap rations workers between teams; it does not leave them idle."""
+    for i in range(4):
+        await enqueue_for(pool, "eng-oncall", f"busy-{i}")
+
+    claims = [await claim_capped(pool) for _ in range(5)]
+    assert claims == ["eng-oncall"] * 4 + [None]
+
+
+async def test_a_capped_agent_waits_while_another_agent_has_queued_runs(pool: Pool) -> None:
+    """Over its cap, a busy agent comes last: every waiting run of another team goes first,
+    even ones queued after its own."""
+    await add_deal_desk(pool)
+    for i in range(4):
+        await enqueue_for(pool, "eng-oncall", f"busy-{i}")
+    assert [await claim_capped(pool) for _ in range(3)] == ["eng-oncall"] * 3  # one over
+
+    await enqueue_for(pool, "deal-desk", "quiet-1")
+    await enqueue_for(pool, "deal-desk", "quiet-2")
+    claims = [await claim_capped(pool) for _ in range(4)]
+    assert claims == ["deal-desk", "deal-desk", "eng-oncall", None]
 
 
 async def test_saving_a_conversation_again_writes_only_what_is_new(pool: Pool) -> None:

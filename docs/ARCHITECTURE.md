@@ -745,15 +745,18 @@ See [decision 0014](decisions/0014-team-choices-as-policies-under-platform-ceili
 
 | Part | How it scales | Limit today |
 |---|---|---|
-| Workers | Stateless; add replicas. Capacity is replicas × `WORKER_CONCURRENCY` | Measured linear to 16 slots |
+| Workers | Stateless; add replicas. Capacity is replicas × `WORKER_CONCURRENCY` | Measured 89% of linear at 192 slots (55 runs per second), where Foo's Gitea saturates |
 | API, connectors | Stateless; add replicas behind a load balancer | |
 | Surface | Replicas share the bots: one listener per bot, held by a Postgres session lock and taken over within seconds if its replica dies. Every replica delivers from the outbox | Bots are not rebalanced between replicas |
 | Postgres | One instance: queue, registry, audit. Up to 300 connections, about 25 workers | Measured with a year of history (15 million runs); the audit chain serialises decisions |
 
 Hundreds of teams share the workers, so capacity is rationed at two points:
 
-- **Per agent:** at most `AGENT_MAX_RUNNING` runs in progress. A team with a long backlog gets
-  its share of workers and the others keep being served.
+- **Per agent:** at most `AGENT_MAX_RUNNING` runs in progress while other agents have runs
+  waiting. A team with a long backlog gets its share of workers and the others keep being
+  served (measured: 2 s instead of 18 s for the others while one team floods); when nobody
+  else waits, it takes the idle workers too, so none sit idle (5.0 instead of 3.2 runs per
+  second in that flood). See [decision 0020](decisions/0020-per-agent-cap-only-while-others-wait.md).
 - **Per person:** at most `RUNS_PER_PERSON_PER_MINUTE` runs started, in chat and through the
   API. A flood is turned away at the door, before anything is queued.
 

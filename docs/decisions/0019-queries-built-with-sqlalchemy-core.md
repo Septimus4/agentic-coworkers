@@ -39,8 +39,9 @@ async support; Tortoise and Piccolo replace the driver and cannot express `DISTI
 **Consequences.** One large dependency (SQLAlchemy 2.1, with greenlet for its async layer).
 Queries are longer to read than the SQL they replaced, and the SQL that reaches Postgres is
 generated: to see it, compile the statement (`str(stmt.compile(dialect=postgresql.dialect()))`).
-The overhead of building statements per call has not been measured against the earlier
-numbers in [BENCHMARK.md](../BENCHMARK.md).
+Building statements costs about 6 ms of worker CPU per run, measured against the image before
+the change ([BENCHMARK.md](../BENCHMARK.md)): 4 to 12% of throughput with no model time,
+nothing measurable with one.
 
 **In production.** Alembic migrations generated against `tables.py`, replacing the
 idempotent `ALTER`s in `schema.sql`; then the table descriptions become the source of the

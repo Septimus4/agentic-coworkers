@@ -25,3 +25,4 @@ old ones, supersede them.
 | [0017](0017-a-context-budget-kept-by-clearing.md) | A context budget per model call, kept by clearing old results |
 | [0018](0018-agents-found-by-words-and-meaning.md) | Agents are found by words and by meaning, in the Postgres we already run |
 | [0019](0019-queries-built-with-sqlalchemy-core.md) | Queries are built with SQLAlchemy Core; schema.sql still creates the tables |
+| [0020](0020-per-agent-cap-only-while-others-wait.md) | The per-agent cap applies only while other agents have runs waiting |

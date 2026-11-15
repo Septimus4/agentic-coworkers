@@ -58,7 +58,7 @@ Set in `.env` (or the environment of a service). Defaults are in `src/coworkers/
 | `MODEL_DEFAULT` | Model name. `scripted` runs a rule-based stand-in with no provider | `gpt-5.5` |
 | `MODEL_ALIASES` | More models teams may pick for their agent, as JSON: `{"fast": "gpt-5.4-mini"}` | none |
 | `WORKER_CONCURRENCY` | Runs one worker process handles at a time | `4` |
-| `AGENT_MAX_RUNNING` | Runs one agent may have in progress at once | `8` |
+| `AGENT_MAX_RUNNING` | Runs one agent may have in progress while other agents' runs wait | `8` |
 | `RUNS_PER_PERSON_PER_MINUTE` | Runs one person may start per minute, in chat and the API | `30` |
 | `ENVIRONMENT` | `production` refuses plain HTTP, the default database password and the stand-in model | `development` |
 | `SECRETS_DIR` | Directory with one file per secret, named after it (`service_secret`, …) | unset |
@@ -119,13 +119,15 @@ issues new ones. There is no overlap period for the old key; see the production 
 - **Surface.** Run two or more replicas for failover: `--scale surface=2`. Each bot is listened
   to by exactly one replica; when that replica stops, another takes its bots within seconds.
   All replicas deliver. Bots are not rebalanced, so the first replica to start holds them all.
-- **Sharing between teams.** No agent holds more than `AGENT_MAX_RUNNING` workers at once and
-  no person starts more than `RUNS_PER_PERSON_PER_MINUTE` runs. Raise the first when you add
-  workers; the load benchmark sets it high because it runs a single agent.
+- **Sharing between teams.** While other teams have runs waiting, no agent holds more than
+  `AGENT_MAX_RUNNING` workers; when nobody else waits, a busy agent takes the idle ones
+  ([decision 0020](decisions/0020-per-agent-cap-only-while-others-wait.md)). No person starts
+  more than `RUNS_PER_PERSON_PER_MINUTE` runs. The cap is how many workers a team keeps while
+  others queue, so there is no need to raise it as you add workers.
 - **Workers** are the main thing that needs scaling for load. Capacity is
   `workers × WORKER_CONCURRENCY` runs at a time; a run takes as long as its model calls.
   [BENCHMARK.md](BENCHMARK.md) measured 0.32 runs per second per slot at 3 s of model time,
-  linear up to 16 slots, and about 59 runs per second on one Postgres with model time removed.
+  89% of linear at 192 slots (55 runs per second), where Foo's Gitea saturates.
 - **Database connections** are the first limit: each worker process keeps up to ten. The
   platform database allows 300, about 25 workers; at Postgres' default of 100 the ninth
   worker of 8 fails with "too many clients". Beyond 25 workers, put PgBouncer in transaction
